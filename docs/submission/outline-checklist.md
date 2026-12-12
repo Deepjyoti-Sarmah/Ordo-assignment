@@ -22,9 +22,9 @@
 | Assignment claim | Evidence required | Current status |
 |---|---|---|
 | Two-walk spatial map | Versioned manifest, viewer/local assets, documented units/axes and coverage | Not supplied; synthetic example only |
-| Metric scale | Source/calibration and an independent scale check with method/result | Not supplied; no metric claim |
+| Metric scale | Source/calibration and an independent scale check with method/result | Scale checks unavailable/not run; no metric claim |
 | Object inventory | IDs, labels, positions, per-object frame evidence and redacted assets | No objects claimed |
-| Change between visits | Matched evidence across both visits, method and uncertainty | Not evaluated |
+| Change between visits | Matched revisit evidence across both visits, method and uncertainty | Revisit evidence unavailable/not provided; not evaluated |
 | Reproducibility | Command, dependencies, schema/loader and viewer verification | Loader CLI/tests provided; viewer compatibility not run |
 | Privacy | Authorization, redaction review, path/metadata review, no raw-media publication | Final release gate not run; no media committed |
 
@@ -32,6 +32,7 @@
 
 - [ ] Mark every artifact **sample/final** and **synthetic/real**; identify metric source and independent validation separately.
 - [ ] Verify provenance/authorization and checksums; do not publish raw captures or credentials.
+- [ ] Run independent scale checks and acquire revisit evidence; both are currently unavailable/not run and must remain marked so until evidenced.
 - [ ] Confirm coordinate frame, units, pose/calibration conventions, and uncertainty are documented.
 - [ ] Every object/change assertion has source frame IDs and required evidence; explicit unavailable results are retained.
 - [ ] Run schema, stdlib loader/CLI tests, and actual viewer load; inspect relative assets for missing files and traversal.
