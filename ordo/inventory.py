@@ -19,10 +19,11 @@ import io
 import json
 import os
 import platform
+import re
 import time
 import warnings
 from collections import Counter, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from ordo.objects import (
     BoxXYXY,
     Detection,
     Detector,
+    Localization,
     ObjectInstance,
     QuarterTurns,
     Sighting,
@@ -50,6 +52,12 @@ from ordo.objects import (
 from ordo.pairing import OFFSETS, judge_pairing, sample_for_frame, score_offsets
 from ordo.pairing import RULE as PAIRING_RULE
 from ordo.projection import project_depth_to_world
+from ordo.walk_source import (
+    VisiblePoints,
+    Walk,
+    localize_from_points,
+    visible_points,
+)
 
 EVIDENCE_LONG_SIDE_PX = 960
 REVIEW_PENDING = "pending_human_review"
@@ -144,17 +152,11 @@ def build_inventory(
     depth_shape = read_observation(index, min(usable)).depth_m.shape
     loaded = time.perf_counter()
 
-    records: dict[FrameId, _FrameRecord] = {}
-    sightings: list[Sighting] = []
-    rejected_no_depth: Counter[str] = Counter()
-    detections_kept: Counter[str] = Counter()
+    collector = _Collector(detector=detector, settings=settings)
     cloud_points: list[NDArray[np.float32]] = []
     cloud_colours: list[NDArray[np.uint8]] = []
     window: deque[NDArray[np.uint8]] = deque(maxlen=len(OFFSETS))
     pairing_scores: list[tuple[float, ...]] = []
-    rgb_size: tuple[int, int] | None = None
-    detect_seconds = 0.0
-    suppressed = 0
     seen_samples = 0
     for sample in samples:
         if sample.ordinal != seen_samples:
@@ -180,23 +182,255 @@ def build_inventory(
         if frame_id is None or frame_id not in detect_ids:
             continue
         observation = read_observation(index, frame_id, image_size=rgb_size)
-        frame = sample
-        turns = upright_quarter_turns(observation.camera_to_world)
+
+        def localize(
+            detection: Detection,
+            observation: DepthObservation = observation,
+            size: tuple[int, int] = rgb_size,
+        ) -> Localization | None:
+            return localize_detection(
+                detection,
+                observation,
+                rgb_size_wh=size,
+                max_depth_m=settings.max_depth_m,
+                min_points=settings.min_points,
+            )
+
+        collector.process(
+            sample.image,
+            frame_id=frame_id,
+            decoded_index=sample.ordinal,
+            pts_s=sample.pts_s,
+            timestamp_s=index.track.poses[frame_id].timestamp_s,
+            quarter_turns=upright_quarter_turns(observation.camera_to_world),
+            localize=localize,
+        )
+        if settings.write_cloud:
+            points, colours = _context_points(observation, sample.image)
+            cloud_points.append(points)
+            cloud_colours.append(colours)
+    pairing = judge_pairing(pairing_scores)
+    if pairing.status != "verified_by_image_check":
+        warnings.warn(
+            f"RGB/depth pairing {pairing.status}: {pairing.reason}", stacklevel=2
+        )
+    output.mkdir(parents=True, exist_ok=True)
+    if settings.write_cloud:
+        _write_cloud(output / "context.ply", cloud_points, cloud_colours)
+    return collector.write(
+        output,
+        started=started,
+        loaded=loaded,
+        manifest={
+            "version": 1,
+            "title": f"Object inventory: capture {capture.name}",
+            "up_axis": "y",
+            "units": "metres",
+            "capture": {
+                "name": capture.name,
+                "export_format": index.track.export_format,
+                "depth_frame_count": len(index.depth_paths),
+                "pose_frame_count": len(index.track.poses),
+                "video_sample_count": sample_count,
+                "coordinate_frame": "native capture world (ARKit, gravity-aligned +Y up), metres",
+            },
+            "path_m": [
+                list(index.track.poses[f].camera_to_world.translation_m)
+                for f in sorted(collector.records)
+            ],
+        },
+        pairing={
+            "rule": PAIRING_RULE,
+            "status": pairing.status,
+            "reason": pairing.reason,
+            "checked_frames": pairing.checked_frames,
+            "mean_edge_correlation_by_offset": {
+                f"{k:+d}": round(v, 4)
+                for k, v in pairing.mean_edge_correlation_by_offset.items()
+            },
+            "wins_by_offset": {f"{k:+d}": v for k, v in pairing.wins_by_offset.items()},
+            "sampled_frames_without_rgb": [int(f) for f in without_rgb],
+            "source": "ordo.pairing (rule and image check shared with `ordo map`)",
+        },
+        caveats=[
+            f"RGB/depth pairing status: {pairing.status} (temporal edge check only)."
+        ],
+        report_frames={
+            "video_samples": sample_count,
+            "sampled_without_rgb": len(without_rgb),
+        },
+        merge_distance=settings.merge_distance_m,
+        max_depth=settings.max_depth_m,
+        name=capture.name,
+    )
+
+
+def build_walk_inventory(
+    walk: Walk,
+    *,
+    output: Path,
+    detector: Detector,
+    settings: InventorySettings,
+    merge_fraction: float = 0.12,
+    progress: Callable[[int, int], None] | None = None,
+) -> InventoryResult:
+    """Inventory one `ordo sfm` walk: poses and fisheye cameras from its ledger,
+    depth from its cloud (see ``ordo.walk_source``).
+
+    Detection runs on every ``settings.stride``-th registered frame of the
+    walk's view. Lengths are in the walk's units: with metric scale the
+    merge distance is ``settings.merge_distance_m``; without it the merge
+    distance is ``merge_fraction`` times the median sighting depth, a
+    scale-free rule, and ``max_depth_m`` is not applied. Fails before
+    writing anything if ``output`` is nonempty.
+    """
+    started = time.perf_counter()
+    if output.exists() and any(output.iterdir()):
+        raise InventoryError(
+            f"{output}: output directory is not empty; refusing to overwrite"
+        )
+    frames = walk.frames[:: settings.stride]
+    if not frames:
+        raise InventoryError(f"{walk.name}: no registered frames for view {walk.view}")
+    loaded = time.perf_counter()
+    collector = _Collector(detector=detector, settings=settings)
+    for done, frame in enumerate(frames):
+        if progress is not None:
+            progress(done, len(frames))
+        with Image.open(frame.image) as picture:
+            image = np.asarray(picture.convert("RGB"), dtype=np.uint8)
+        camera = frame.camera
+        if image.shape[:2] != (camera.height, camera.width):
+            raise InventoryError(
+                f"{frame.image}: raster {image.shape[1]}x{image.shape[0]} does not "
+                f"match camera {camera.width}x{camera.height}"
+            )
+        points = visible_points(frame, walk.cloud_xyz)
+
+        def localize(
+            detection: Detection, points: VisiblePoints = points
+        ) -> Localization | None:
+            return localize_from_points(
+                detection, points, min_points=settings.min_points
+            )
+
+        frame_id = f"{frame.frame_id:06d}"
+        collector.process(
+            image,
+            frame_id=frame_id,
+            decoded_index=frame.frame_id,
+            pts_s=frame.timestamp_s,
+            timestamp_s=frame.timestamp_s,
+            quarter_turns=upright_quarter_turns(frame.pose(), world_up=walk.world_up),
+            localize=localize,
+        )
+    depths = [s.localization.median_depth_m for s in collector.sightings]
+    if walk.metric:
+        merge_distance = settings.merge_distance_m
+        rule = "merge_distance_m (metric walk)"
+    else:
+        merge_distance = merge_fraction * float(np.median(depths)) if depths else 1.0
+        rule = f"{merge_fraction} x median sighting depth (scale unknown)"
+    units = "metres" if walk.metric else "SfM units (scale unknown)"
+    up_axis = "z" if walk.world_up == (0.0, 0.0, 1.0) else "y"
+    return collector.write(
+        output,
+        started=started,
+        loaded=loaded,
+        manifest={
+            "version": 1,
+            "title": f"Object inventory: walk {walk.name} ({walk.view}), units {units}",
+            "up_axis": up_axis,
+            "units": units,
+            "length_units": "m" if walk.metric else "sfm",
+            "capture": {
+                "name": walk.name,
+                "view": walk.view,
+                "registered_frames": len(walk.frames),
+                "unregistered_frames": walk.unregistered,
+                "cloud_points": len(walk.cloud_xyz),
+                "camera_model": walk.frames[0].camera.model,
+                "coordinate_frame": walk.world,
+            },
+            "path_m": [
+                [float(v) for v in f.camera_to_world[:3, 3]]
+                for f in frames
+                if f"{f.frame_id:06d}" in collector.records
+            ],
+        },
+        pairing={
+            "rule": "RGB image and pose come from the same SfM-registered image",
+            "status": "verified_by_construction",
+            "reason": "poses were estimated from these exact images",
+        },
+        caveats=[
+            "Positions use the key position_m but are in "
+            + ("metres." if walk.metric else "SfM units: scale is unknown."),
+            "Depth comes from SfM/stereo cloud points, not per-pixel depth.",
+            f"Merge distance rule: {rule} = {merge_distance:.4g}.",
+        ],
+        report_frames={
+            "registered": len(walk.frames),
+            "unregistered": walk.unregistered,
+        },
+        merge_distance=merge_distance,
+        max_depth=None,
+        name=walk.name,
+    )
+
+
+class _Collector:
+    """Accumulates redacted evidence and localized sightings, then writes outputs.
+
+    Shared by every pose/depth source. ``process`` blurs people before the
+    frame is encoded; nothing is written until ``write``.
+    """
+
+    def __init__(self, *, detector: Detector, settings: InventorySettings) -> None:
+        self.detector = detector
+        self.settings = settings
+        self.records: dict[FrameId, _FrameRecord] = {}
+        self.sightings: list[Sighting] = []
+        self.rejected_no_depth: Counter[str] = Counter()
+        self.detections_kept: Counter[str] = Counter()
+        self.detect_seconds = 0.0
+        self.suppressed = 0
+        self.rgb_size: tuple[int, int] | None = None
+
+    def process(
+        self,
+        image: NDArray[np.uint8],
+        *,
+        frame_id: FrameId,
+        decoded_index: int,
+        pts_s: float | None,
+        timestamp_s: float | None,
+        quarter_turns: QuarterTurns,
+        localize: Callable[[Detection], Localization | None],
+    ) -> None:
+        """Detect on one source raster, blur people, localize the rest."""
+        height, width = image.shape[:2]
+        if self.rgb_size not in (None, (width, height)):
+            raise InventoryError(
+                f"frame {frame_id}: raster {(width, height)} != {self.rgb_size}"
+            )
+        self.rgb_size = (width, height)
+        settings = self.settings
         tick = time.perf_counter()
-        detections = detect_in_source_frame(detector, frame.image, turns)
-        detect_seconds += time.perf_counter() - tick
+        detections = detect_in_source_frame(self.detector, image, quarter_turns)
+        self.detect_seconds += time.perf_counter() - tick
         people = [
             d
             for d in detections
             if d.label == PERSON_LABEL and d.score >= settings.person_score
         ]
-        jpeg, scale = _redacted_evidence(frame.image, people, turns)
-        records[frame_id] = _FrameRecord(
+        jpeg, scale = _redacted_evidence(image, people, quarter_turns)
+        self.records[frame_id] = _FrameRecord(
             frame_id=frame_id,
-            decoded_index=frame.ordinal,
-            pts_s=frame.pts_s,
-            timestamp_s=index.track.poses[frame_id].timestamp_s,
-            quarter_turns=turns,
+            decoded_index=decoded_index,
+            pts_s=pts_s,
+            timestamp_s=timestamp_s,
+            quarter_turns=quarter_turns,
             jpeg=jpeg,
             scale=scale,
             person_count=len(people),
@@ -207,20 +441,14 @@ def build_inventory(
             if d.label != PERSON_LABEL and d.score >= settings.min_score
         ]
         unique = suppress_same_object_duplicates(objects_here)
-        suppressed += len(objects_here) - len(unique)
+        self.suppressed += len(objects_here) - len(unique)
         for detection in unique:
-            detections_kept[detection.label] += 1
-            located = localize_detection(
-                detection,
-                observation,
-                rgb_size_wh=rgb_size,
-                max_depth_m=settings.max_depth_m,
-                min_points=settings.min_points,
-            )
+            self.detections_kept[detection.label] += 1
+            located = localize(detection)
             if located is None:
-                rejected_no_depth[detection.label] += 1
+                self.rejected_no_depth[detection.label] += 1
                 continue
-            sightings.append(
+            self.sightings.append(
                 Sighting(
                     frame_id=frame_id,
                     label=detection.label,
@@ -230,174 +458,166 @@ def build_inventory(
                     localization=located,
                 )
             )
-        if settings.write_cloud:
-            points, colours = _context_points(observation, frame.image)
-            cloud_points.append(points)
-            cloud_colours.append(colours)
-    if not records or rgb_size is None:
-        raise InventoryError(f"{capture}: no sampled frame had pose, depth and RGB")
-    detected = time.perf_counter()
 
-    instances = associate_sightings(
-        sightings, merge_distance_m=settings.merge_distance_m
-    )
-    supported = [i for i in instances if len(i.frame_ids) >= settings.min_views]
-    unsupported = [i for i in instances if len(i.frame_ids) < settings.min_views]
-    ids = _instance_ids(supported)
-    duplicates = suspected_duplicates(supported, within_m=2 * settings.merge_distance_m)
+    def write(
+        self,
+        output: Path,
+        *,
+        started: float,
+        loaded: float,
+        manifest: dict[str, object],
+        pairing: dict[str, object],
+        caveats: list[str],
+        report_frames: dict[str, object],
+        merge_distance: float,
+        max_depth: float | None,
+        name: str,
+    ) -> InventoryResult:
+        """Associate sightings and write inventory.json, report.json and evidence.
 
-    pairing = judge_pairing(pairing_scores)
-    if pairing.status != "verified_by_image_check":
-        warnings.warn(
-            f"RGB/depth pairing {pairing.status}: {pairing.reason}", stacklevel=2
-        )
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "frames").mkdir()
-    (output / "crops").mkdir()
-    digests: dict[FrameId, str] = {}
-    for frame_id in sorted({f for i in supported for f in i.frame_ids}):
-        digests[frame_id] = _write_bytes(
-            output / "frames" / f"frame-{frame_id}.jpg", records[frame_id].jpeg
-        )
-    objects: list[dict[str, object]] = []
-    for identifier, instance in zip(ids, supported, strict=True):
-        best = instance.best_sighting()
-        crop = _crop(records[best.frame_id], best.box_px, rgb_size)
-        crop_digest = _write_bytes(output / "crops" / f"{identifier}.jpg", crop)
-        objects.append(
-            _object_json(identifier, instance, records, digests, rgb_size, crop_digest)
-        )
-    per_class = dict(sorted(Counter(i.label for i in supported).items()))
-    detector_info = detector.describe()
-    inventory = {
-        "version": 1,
-        "title": f"Object inventory: capture {capture.name}",
-        "up_axis": "y",
-        "units": "metres",
-        "capture": {
-            "name": capture.name,
-            "rgb_size_px": list(rgb_size),
-            "export_format": index.track.export_format,
-            "depth_frame_count": len(index.depth_paths),
-            "pose_frame_count": len(index.track.poses),
-            "video_sample_count": sample_count,
-            "coordinate_frame": "native capture world (ARKit, gravity-aligned +Y up), metres",
-        },
-        "path_m": [
-            list(index.track.poses[f].camera_to_world.translation_m)
-            for f in sorted(records)
-        ],
-        "objects": objects,
-        "inventory": {
-            "pairing": {
-                "rule": PAIRING_RULE,
-                "status": pairing.status,
-                "reason": pairing.reason,
-                "checked_frames": pairing.checked_frames,
-                "mean_edge_correlation_by_offset": {
-                    f"{k:+d}": round(v, 4)
-                    for k, v in pairing.mean_edge_correlation_by_offset.items()
+        Distances are in the manifest's units (metres, or SfM units when the
+        source has no metric scale).
+        """
+        settings = self.settings
+        rgb_size = self.rgb_size
+        if not self.records or rgb_size is None:
+            raise InventoryError(f"{name}: no sampled frame had pose, depth and RGB")
+        detected = time.perf_counter()
+        instances = associate_sightings(self.sightings, merge_distance_m=merge_distance)
+        supported = [i for i in instances if len(i.frame_ids) >= settings.min_views]
+        unsupported = [i for i in instances if len(i.frame_ids) < settings.min_views]
+        ids = _instance_ids(supported)
+        duplicates = suspected_duplicates(supported, within_m=2 * merge_distance)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "frames").mkdir()
+        (output / "crops").mkdir()
+        records = self.records
+        digests: dict[FrameId, str] = {}
+        for frame_id in sorted({f for i in supported for f in i.frame_ids}):
+            digests[frame_id] = _write_bytes(
+                output / "frames" / f"frame-{frame_id}.jpg", records[frame_id].jpeg
+            )
+        objects: list[dict[str, object]] = []
+        for identifier, instance in zip(ids, supported, strict=True):
+            best = instance.best_sighting()
+            crop = _crop(records[best.frame_id], best.box_px, rgb_size)
+            crop_digest = _write_bytes(output / "crops" / f"{identifier}.jpg", crop)
+            objects.append(
+                _object_json(
+                    identifier, instance, records, digests, rgb_size, crop_digest
+                )
+            )
+        per_class = dict(sorted(Counter(i.label for i in supported).items()))
+        detector_info = self.detector.describe()
+        inventory: dict[str, object] = {
+            **manifest,
+            "objects": objects,
+            "inventory": {
+                "pairing": pairing,
+                "detector": {
+                    "name": detector_info.name,
+                    "version": detector_info.version,
+                    "weights": detector_info.weights,
+                    "weights_sha256": detector_info.weights_sha256,
+                    "settings": detector_info.settings,
                 },
-                "wins_by_offset": {
-                    f"{k:+d}": v for k, v in pairing.wins_by_offset.items()
+                "thresholds": {
+                    "stride": settings.stride,
+                    "min_score": settings.min_score,
+                    "person_blur_score": settings.person_score,
+                    "merge_distance": merge_distance,
+                    "min_views": settings.min_views,
+                    "max_depth": max_depth,
+                    "min_depth_points": settings.min_points,
+                    "units": manifest.get("units"),
                 },
-                "sampled_frames_without_rgb": [int(f) for f in without_rgb],
-                "source": "ordo.pairing (rule and image check shared with `ordo map`)",
+                "association": "same-label centroid-linkage merge within merge_distance; "
+                "groups that share a frame never merge; supported = at least min_views frames",
+                "unsupported": [
+                    {
+                        "label": i.label,
+                        "reason": f"seen in {len(i.frame_ids)} sampled frame(s) < min_views",
+                        "frame_ids": [int(f) for f in i.frame_ids],
+                        "position_m": _rounded(i.centroid_m),
+                    }
+                    for i in unsupported
+                ],
+                "suspected_duplicates": [
+                    {
+                        "ids": [ids[d.first], ids[d.second]],
+                        "distance": round(d.distance_m, 3),
+                        "co_visible": d.co_visible,
+                    }
+                    for d in duplicates
+                ],
+                "redaction": "person detections (score >= person_blur_score) are "
+                "Gaussian-blurred over their box plus 10% margin and their mask before "
+                "encoding; no separate face detector. Requires human review before export.",
+                "evidence_review": REVIEW_PENDING,
             },
-            "detector": {
-                "name": detector_info.name,
-                "version": detector_info.version,
-                "weights": detector_info.weights,
-                "weights_sha256": detector_info.weights_sha256,
-                "settings": detector_info.settings,
-            },
-            "thresholds": {
+            "unavailable": [
+                *caveats,
+                "Evidence images are not human-reviewed.",
+                "No independent ground-truth inventory; counts are detector-derived.",
+            ],
+        }
+        (output / "inventory.json").write_text(
+            json.dumps(inventory, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        finished = time.perf_counter()
+        report = {
+            "capture": name,
+            "frames": {
+                **report_frames,
+                "detected": len(records),
                 "stride": settings.stride,
-                "min_score": settings.min_score,
-                "person_blur_score": settings.person_score,
-                "merge_distance_m": settings.merge_distance_m,
-                "min_views": settings.min_views,
-                "max_depth_m": settings.max_depth_m,
-                "min_depth_points": settings.min_points,
+                "with_people_blurred": sum(
+                    1 for r in records.values() if r.person_count
+                ),
+                "person_boxes_blurred": sum(r.person_count for r in records.values()),
             },
-            "association": "same-label centroid-linkage merge within merge_distance_m; "
-            "groups that share a frame never merge; supported = at least min_views frames",
-            "unsupported": [
-                {
-                    "label": i.label,
-                    "reason": f"seen in {len(i.frame_ids)} sampled frame(s) < min_views",
-                    "frame_ids": [int(f) for f in i.frame_ids],
-                    "position_m": _rounded(i.centroid_m),
-                }
-                for i in unsupported
-            ],
-            "suspected_duplicates": [
-                {
-                    "ids": [ids[d.first], ids[d.second]],
-                    "distance_m": round(d.distance_m, 3),
-                    "co_visible": d.co_visible,
-                }
-                for d in duplicates
-            ],
-            "redaction": "person detections (score >= person_blur_score) are "
-            "Gaussian-blurred over their box plus 10% margin before encoding; no "
-            "separate face detector. Requires human review before export.",
-            "evidence_review": REVIEW_PENDING,
-        },
-        "unavailable": [
-            f"RGB/depth pairing status: {pairing.status} (temporal edge check only).",
-            "Evidence images are not human-reviewed.",
-            "No independent ground-truth inventory; counts are detector-derived.",
-        ],
-    }
-    (output / "inventory.json").write_text(
-        json.dumps(inventory, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-    )
-    if settings.write_cloud:
-        _write_cloud(output / "context.ply", cloud_points, cloud_colours)
-    finished = time.perf_counter()
-    report = {
-        "capture": capture.name,
-        "frames": {
-            "video_samples": sample_count,
-            "sampled_with_pose_depth_rgb": len(records),
-            "sampled_without_rgb": len(without_rgb),
-            "stride": settings.stride,
-            "with_people_blurred": sum(1 for r in records.values() if r.person_count),
-        },
-        "detections_above_min_score": dict(sorted(detections_kept.items())),
-        "detections_without_depth_support": dict(sorted(rejected_no_depth.items())),
-        "same_frame_duplicates_suppressed": suppressed,
-        "sightings_localized": len(sightings),
-        "pairing": {"status": pairing.status, "reason": pairing.reason},
-        "instances": {
-            "supported": len(supported),
-            "unsupported_single_view": len(unsupported),
-            "supported_per_class": per_class,
-            "classes": len(per_class),
-            "suspected_duplicate_pairs": len(duplicates),
-        },
-        "runtime_s": {
-            "load_depth_and_poses": round(loaded - started, 2),
-            "detection": round(detect_seconds, 2),
-            "decode_localize_redact_and_detect": round(detected - loaded, 2),
-            "associate_and_write": round(finished - detected, 2),
-            "total": round(finished - started, 2),
-        },
-        "host": {
-            "platform": platform.platform(),
-            "processor": platform.processor() or platform.machine(),
-            "cpu_count": os.cpu_count(),
-            "python": platform.python_version(),
-        },
-        "detector": detector_info.name,
-    }
-    (output / "report.json").write_text(
-        json.dumps(report, indent=2) + "\n", encoding="utf-8"
-    )
-    return InventoryResult(
-        supported=len(supported), unsupported=len(unsupported), per_class=per_class
-    )
+            "detections_above_min_score": dict(sorted(self.detections_kept.items())),
+            "detections_without_depth_support": dict(
+                sorted(self.rejected_no_depth.items())
+            ),
+            "same_frame_duplicates_suppressed": self.suppressed,
+            "sightings_localized": len(self.sightings),
+            "pairing": {
+                "status": pairing.get("status"),
+                "reason": pairing.get("reason"),
+            },
+            "units": manifest.get("units"),
+            "instances": {
+                "supported": len(supported),
+                "unsupported_single_view": len(unsupported),
+                "supported_per_class": per_class,
+                "classes": len(per_class),
+                "suspected_duplicate_pairs": len(duplicates),
+                "suspected_duplicate_pairs_not_co_visible": sum(
+                    1 for d in duplicates if not d.co_visible
+                ),
+            },
+            "runtime_s": {
+                "load_inputs": round(loaded - started, 2),
+                "detection": round(self.detect_seconds, 2),
+                "decode_localize_redact_and_detect": round(detected - loaded, 2),
+                "associate_and_write": round(finished - detected, 2),
+                "total": round(finished - started, 2),
+            },
+            "host": {
+                "platform": platform.platform(),
+                "processor": platform.processor() or platform.machine(),
+                "cpu_count": os.cpu_count(),
+                "python": platform.python_version(),
+            },
+            "detector": detector_info.name,
+        }
+        (output / "report.json").write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
+        )
+        return InventoryResult(
+            supported=len(supported), unsupported=len(unsupported), per_class=per_class
+        )
 
 
 def _instance_ids(instances: list[ObjectInstance]) -> list[str]:
@@ -405,7 +625,8 @@ def _instance_ids(instances: list[ObjectInstance]) -> list[str]:
     ids: list[str] = []
     for instance in instances:
         counts[instance.label] += 1
-        ids.append(f"{instance.label.replace(' ', '-')}-{counts[instance.label]:02d}")
+        slug = re.sub(r"[^a-z0-9]+", "-", instance.label.lower()).strip("-")
+        ids.append(f"{slug or 'object'}-{counts[instance.label]:02d}")
     return ids
 
 

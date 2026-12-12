@@ -8,6 +8,7 @@ library is imported lazily: checks and tests run without torch installed.
 
 import hashlib
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,16 @@ class YoloDetector:
     weights nor sends usage events; the weights file must already exist.
     """
 
-    def __init__(self, weights: Path, *, min_score: float, image_size: int) -> None:
+    def __init__(
+        self,
+        weights: Path,
+        *,
+        min_score: float,
+        image_size: int,
+        label_map: Mapping[str, str] | None = None,
+        vocabulary: str = "coco",
+    ) -> None:
+        """``label_map`` renames detector classes and drops unnamed ones (None keeps all)."""
         if not weights.is_file():
             raise FileNotFoundError(
                 f"{weights}: detector weights not found; see docs/objects.md to fetch them"
@@ -37,12 +47,14 @@ class YoloDetector:
             raise RuntimeError(
                 "object detection needs the optional group: uv sync --group detect"
             ) from exc
+        # YOLO() dispatches yoloe/-world weights to their model classes by file name.
         self._model = YOLO(str(weights))
+        self._label_map = label_map
         self._min_score = min_score
         self._image_size = image_size
         digest = hashlib.sha256(weights.read_bytes()).hexdigest()
         self._info = DetectorInfo(
-            name=f"ultralytics YOLO ({weights.name}, COCO classes)",
+            name=f"ultralytics YOLO ({weights.name}, vocabulary {vocabulary})",
             version=f"ultralytics {ultralytics.__version__}; torch {torch.__version__}",
             weights=weights.name,
             weights_sha256=digest,
@@ -51,6 +63,7 @@ class YoloDetector:
                 "image_size": image_size,
                 "device": "cpu",
                 "torch_threads": torch.get_num_threads(),
+                "vocabulary": vocabulary,
             },
         )
 
@@ -87,10 +100,14 @@ class YoloDetector:
             if masks is not None and masks[i].shape == (height, width):
                 mask = np.ascontiguousarray(masks[i])
                 mask.setflags(write=False)
+            name = names[int(classes[i])]
+            label = name if self._label_map is None else self._label_map.get(name)
+            if label is None:
+                continue
             left, top, right, bottom = (float(v) for v in xyxy[i])
             detections.append(
                 Detection(
-                    label=names[int(classes[i])],
+                    label=label,
                     score=float(scores[i]),
                     box_px=(left, top, right, bottom),
                     mask=mask,

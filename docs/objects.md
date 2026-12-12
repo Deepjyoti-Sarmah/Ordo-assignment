@@ -68,3 +68,49 @@ Run on commit `057cfa8` with the defaults (stride 5, yolo11m-seg at 960 px, CPU)
 - Pairing: `verified_by_image_check`. Offset 0 won 123 of 136 checked frames, with a mean edge correlation of 0.34 against 0.13 at ±1.
 - Instances: 32 supported (seen in at least 2 frames) across 11 COCO classes: book 6, bottle 2, chair 11, cup 3, dining table 1, keyboard 1, laptop 2, mouse 2, refrigerator 1, sink 1, tv 2. 16 single-view candidates were excluded and 23 same-class pairs are flagged for review (21 of them co-visible). Two same-frame contained duplicates were suppressed. No people were detected.
 - Spot checks of the evidence crops: `cup-01` and `cup-02` are two different paper cups seen together, so they are correct and distinct. `sink-01` is the wall sink, correct. `tv-01` and `tv-02` are two different monitors, correct. `refrigerator-01` is a tall dark cabinet, so the class is **wrong**. `laptop-01` is a tablet with a keyboard cover, so the class is approximate. The six `book` instances are a stacked pile and cannot be confirmed as distinct books. Chair uniqueness (11) has not been audited against the room.
+
+## Supermarket walks (`--walk`, fisheye SfM output)
+
+Input is one walk directory written by `ordo sfm` (`ledger.json` plus
+`cloud.ply`). Image names in the ledger resolve under `--images`, which
+defaults to `<walk>/../work/images`. Raw frames are read in place and are
+never copied.
+
+```sh
+# Extra weights (ignored by Git): YOLOE prompt-free and a small COCO model for people.
+#   yoloe-11s-seg-pf.pt  292bdf157a9ec7315f34b567cb93467c5043cd1889a1cc18abbfdeb88d7a948d
+#   yolo11n-seg.pt       55ed65c56c91713d23e8402371c6c49a6fd84f257f7dce452e8d70e41dcbe152
+uv run --group detect python -m ordo objects \
+  --walk .orchestration/ordo-run/mono --output .orchestration/objects-mono \
+  --vocabulary store --image-size 640 --stride 2 --min-score 0.3
+```
+
+- **Cameras.** Back-projection uses the ledger's own camera for the view:
+  `OPENCV_FISHEYE` (fx, fy, cx, cy, k1..k4, the OpenCV equidistant model),
+  `PINHOLE` or `SIMPLE_PINHOLE`. Any other model is rejected. The fisheye
+  frames are never treated as pinhole.
+- **Depth.** Cloud points are projected into each frame through that
+  camera. A z-buffer with 4 px cells keeps the points within 5% (relative)
+  of the nearest depth in each cell. Points under the detection mask then
+  give a median centroid and a 5–95% box, after a MAD band (at least 5% of
+  the median depth) removes background points.
+- **Units.** If the ledger's `world` text says `units sfm`, all lengths are
+  in SfM units. The merge distance is then 0.12 × the median sighting depth,
+  which does not depend on scale, and `--max-depth-m` is not applied. With
+  `units m`, `--merge-distance-m` applies. `inventory.json` records
+  `units`, `length_units` and the merge rule that was used. The key
+  `position_m` keeps its name for schema compatibility, even when the values
+  are in SfM units.
+- **Upright.** The world is +Z up (read from the ledger), so frames are
+  rotated to put +Z at the image top before detection.
+- **Vocabulary.** `--vocabulary store` loads YOLOE-11s prompt-free (4585
+  classes). Its classes are narrowed to: shelf section, fire extinguisher,
+  shopping cart, shopping basket, fridge/freezer, sign, label/price tag,
+  door, produce crate, produce display and checkout (`ordo/vocabulary.py`).
+  `--vocabulary coco` (yolo11m-seg) remains the fallback. Prompted
+  open-vocabulary text was not used, because it needs an unpinned tokenizer
+  install.
+- **Privacy.** With any vocabulary other than coco, people found by
+  `--person-weights` (COCO yolo11n-seg) are blurred as well as the primary
+  model's people. On the benchmark, the store model missed people that COCO
+  found. Blurring happens in memory before any JPEG is encoded.

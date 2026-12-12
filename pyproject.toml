@@ -50,6 +50,7 @@ include = [
     "scripts/benchmark/bonn_observations.py",
     "tests/test_bonn_observations.py",
     "tests/test_lamar.py",
+    "tests/test_walk_objects.py",
     "pyproject.toml",
 ]
 
@@ -68,6 +69,7 @@ include = [
     "scripts/benchmark/bonn_observations.py",
     "tests/test_bonn_observations.py",
     "tests/test_lamar.py",
+    "tests/test_walk_objects.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

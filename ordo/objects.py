@@ -100,14 +100,47 @@ def _box_area(box: BoxXYXY) -> float:
     return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
 
 
-def upright_quarter_turns(camera_to_world: CameraToWorld) -> QuarterTurns:
-    """Quarter turns that put world +Y (gravity up) towards the image top.
+class WithPersonDetector:
+    """Union of a primary detector with a second detector's people.
+
+    Open-vocabulary models miss people that a COCO model finds; blurring
+    must not depend on the primary vocabulary. Only ``person`` detections
+    are taken from ``people``.
+    """
+
+    def __init__(self, primary: Detector, people: Detector) -> None:
+        self._primary = primary
+        self._people = people
+
+    def describe(self) -> DetectorInfo:
+        a, b = self._primary.describe(), self._people.describe()
+        return DetectorInfo(
+            name=f"{a.name} + people from {b.name}",
+            version=a.version,
+            weights=f"{a.weights} + {b.weights}",
+            weights_sha256=a.weights_sha256,
+            settings={
+                **a.settings,
+                "person_weights": b.weights,
+                "person_weights_sha256": b.weights_sha256,
+            },
+        )
+
+    def detect(self, image_rgb: NDArray[np.uint8]) -> list[Detection]:
+        people = [d for d in self._people.detect(image_rgb) if d.label == PERSON_LABEL]
+        return [*self._primary.detect(image_rgb), *people]
+
+
+def upright_quarter_turns(
+    camera_to_world: CameraToWorld, *, world_up: Vector3 = (0.0, 1.0, 0.0)
+) -> QuarterTurns:
+    """Quarter turns that put ``world_up`` (ARKit: +Y) towards the image top.
 
     Detectors trained on upright photos miss most objects in the sideways
     sensor raster of a portrait-held phone.
     """
     rotation = np.asarray(camera_to_world.rotation)
-    up_x, up_y = (rotation.T @ np.array([0.0, 1.0, 0.0]))[:2]
+    up_x, up_y = (rotation.T @ np.asarray(world_up))[:2]
     if abs(up_y) >= abs(up_x):
         return 0 if up_y <= 0 else 2
     return 3 if up_x < 0 else 1

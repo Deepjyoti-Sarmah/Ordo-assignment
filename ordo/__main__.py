@@ -19,13 +19,18 @@ from ordo.lamar import ConvertOptions, LamarError, convert_session
 from ordo.mapping import MapOptions, map_capture
 from ordo.multiscan import convert_multiscan
 from ordo.reconstruction import reconstruct
+from ordo.vocabulary import VOCABULARIES
 
 if TYPE_CHECKING:
     from ordo.inventory import RgbSample
 from ordo.video import VideoError
 from ordo.walk_outputs import WalkOutputError
 
-DEFAULT_WEIGHTS = Path(".cache/models/yolo11m-seg.pt")
+MODELS = Path(".cache/models")
+DEFAULT_WEIGHTS = {
+    "coco": MODELS / "yolo11m-seg.pt",
+    "store": MODELS / "yoloe-11s-seg-pf.pt",
+}
 
 
 def main() -> int:
@@ -100,9 +105,32 @@ def main() -> int:
         "objects",
         help="detect, localize and deduplicate Object Instances with redacted evidence",
     )
-    objects.add_argument("--capture", required=True, type=Path)
+    source = objects.add_mutually_exclusive_group(required=True)
+    source.add_argument("--capture", type=Path, help="Stray Scanner export directory")
+    source.add_argument(
+        "--walk", type=Path, help="`ordo sfm` walk output (ledger.json + cloud.ply)"
+    )
     objects.add_argument("--output", required=True, type=Path)
-    objects.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
+    objects.add_argument(
+        "--images",
+        type=Path,
+        help="root for ledger image names (default: ../work/images)",
+    )
+    objects.add_argument(
+        "--view", help="walk view (default: the ledger's reference view)"
+    )
+    objects.add_argument("--vocabulary", choices=sorted(VOCABULARIES), default="coco")
+    objects.add_argument(
+        "--weights",
+        type=Path,
+        help="default: yolo11m-seg (coco), yoloe-11s-seg-pf (store)",
+    )
+    objects.add_argument(
+        "--person-weights",
+        type=Path,
+        default=MODELS / "yolo11n-seg.pt",
+        help="COCO model whose people are always blurred too (non-coco vocabularies)",
+    )
     objects.add_argument(
         "--stride", type=int, default=5, help="detect on frame IDs divisible by N"
     )
@@ -191,12 +219,12 @@ def main() -> int:
             return 1
         print(json.dumps(provenance["counts"]))
         return 0
+    if args.command == "objects":
+        return _objects(args)
     capture: object = args.capture
     output: object = args.output
     if not isinstance(capture, Path) or not isinstance(output, Path):
         parser.error("capture and output must be paths")
-    if args.command == "objects":
-        return _objects(args, capture=capture, output=output)
     if args.command == "map":
         try:
             options = MapOptions(
@@ -267,12 +295,21 @@ def _run_depth(args: argparse.Namespace) -> int:
     return 0
 
 
-def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
+def _objects(args: argparse.Namespace) -> int:
     # Imported here so other commands never pay for (or require) the detector.
-    from ordo.inventory import InventoryError, InventorySettings, build_inventory
+    from ordo.inventory import (
+        InventoryError,
+        InventorySettings,
+        build_inventory,
+        build_walk_inventory,
+    )
+    from ordo.objects import Detector, WithPersonDetector
     from ordo.video import iter_rgb, probe_video
+    from ordo.walk_source import WalkError, read_walk
     from ordo.yolo import YoloDetector
 
+    output = Path(args.output)
+    vocabulary = str(args.vocabulary)
     settings = InventorySettings(
         stride=int(args.stride),
         min_score=float(args.min_score),
@@ -283,25 +320,59 @@ def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
         min_points=int(args.min_points),
         write_cloud=not bool(args.no_cloud),
     )
+    floor = min(settings.min_score, settings.person_score)
     try:
-        detector = YoloDetector(
-            Path(args.weights),
-            min_score=min(settings.min_score, settings.person_score),
+        detector: Detector = YoloDetector(
+            Path(args.weights or DEFAULT_WEIGHTS[vocabulary]),
+            min_score=floor,
             image_size=int(args.image_size),
+            label_map=VOCABULARIES[vocabulary],
+            vocabulary=vocabulary,
         )
-        video = probe_video(capture / "rgb.mp4")
-        result = build_inventory(
-            capture,
-            output=output,
-            samples=_samples(
-                iter_rgb(video.path, width=video.width, height=video.height),
-                pts_s=video.sample_pts_s,
-            ),
-            sample_count=len(video.sample_pts_s),
-            detector=detector,
-            settings=settings,
-        )
-    except (CaptureError, InventoryError, VideoError, OSError, RuntimeError) as exc:
+        if vocabulary != "coco":
+            people = YoloDetector(
+                Path(args.person_weights),
+                min_score=settings.person_score,
+                image_size=int(args.image_size),
+                label_map={"person": "person"},
+                vocabulary="coco people",
+            )
+            detector = WithPersonDetector(detector, people)
+        if args.walk is not None:
+            walk_dir = Path(args.walk)
+            images = Path(args.images or walk_dir.parent / "work" / "images")
+            walk = read_walk(walk_dir, images_root=images, view=args.view)
+            result = build_walk_inventory(
+                walk,
+                output=output,
+                detector=detector,
+                settings=settings,
+                progress=lambda done, total: print(
+                    f"objects: frame {done}/{total}", file=sys.stderr, flush=True
+                ),
+            )
+        else:
+            capture = Path(args.capture)
+            video = probe_video(capture / "rgb.mp4")
+            result = build_inventory(
+                capture,
+                output=output,
+                samples=_samples(
+                    iter_rgb(video.path, width=video.width, height=video.height),
+                    pts_s=video.sample_pts_s,
+                ),
+                sample_count=len(video.sample_pts_s),
+                detector=detector,
+                settings=settings,
+            )
+    except (
+        CaptureError,
+        InventoryError,
+        VideoError,
+        WalkError,
+        OSError,
+        RuntimeError,
+    ) as exc:
         print(f"objects: {exc}", file=sys.stderr)
         return 1
     classes = ", ".join(f"{k}={v}" for k, v in result.per_class.items())
