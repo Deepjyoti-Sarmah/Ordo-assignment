@@ -13,6 +13,9 @@ import tempfile
 from pathlib import Path
 
 
+EXPORT_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".ppm"})
+
+
 def safe_file(root: Path, relative: str) -> Path:
     """Resolve a bound regular file and reject traversal and every symlink component."""
     candidate = Path(relative)
@@ -54,6 +57,7 @@ def release(restricted: Path, reviewed: Path, export: Path, approval_path: Path)
         raise ValueError("approval list must not be empty")
     records: list[dict[str, str]] = []
     seen: set[str] = set()
+    seen_files: set[Path] = set()
     for item in approval["approvals"]:
         if not isinstance(item, dict) or set(item) != {"source_id", "derivative_id", "source", "derivative", "approved", "expected_sha256"}:
             raise ValueError("each mapping requires source_id, derivative_id, source, derivative, approved")
@@ -68,6 +72,12 @@ def release(restricted: Path, reviewed: Path, export: Path, approval_path: Path)
             raise ValueError(f"derivative {derivative_id!r} lacks explicit human approval")
         source = safe_file(roots[0], item["source"])
         derivative = safe_file(roots[1], item["derivative"])
+        if source in seen_files or derivative in seen_files:
+            raise ValueError("ambiguous mapping: a source or derivative file is referenced more than once")
+        seen_files.update((source, derivative))
+        suffix = derivative.suffix.lower()
+        if suffix not in EXPORT_SUFFIXES:
+            raise ValueError(f"derivative {derivative_id!r} must be one of {sorted(EXPORT_SUFFIXES)}")
         source_digest = hashlib.sha256()
         derivative_digest = hashlib.sha256()
         for file_path, digest in ((source, source_digest), (derivative, derivative_digest)):
@@ -80,10 +90,11 @@ def release(restricted: Path, reviewed: Path, export: Path, approval_path: Path)
             raise ValueError(f"reviewed derivative digest does not match approval for {derivative_id!r}")
         records.append({"source_id": source_id, "derivative_id": derivative_id, "approved": "human", "derivative_sha256": expected_digest})
         item["_path"] = str(derivative)
+        item["_suffix"] = suffix
         item["_expected_sha256"] = expected_digest
     if export.exists() or export.is_symlink():
         raise ValueError("export destination already exists; refusing overwrite")
-    names = [f"{item['derivative_id']}.ppm" for item in approval["approvals"]]
+    names = [f"{item['derivative_id']}{item['_suffix']}" for item in approval["approvals"]]
     if len(set(names)) != len(names) or "manifest.json" in names:
         raise ValueError("output filename collision")
     export.parent.mkdir(parents=True, exist_ok=True)

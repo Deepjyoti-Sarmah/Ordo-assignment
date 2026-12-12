@@ -6,8 +6,8 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +81,9 @@ def build_pair(spec: Pair, endpoints: dict[str, Endpoint]) -> Pair:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", action="append", type=parse_endpoint, required=True, metavar="ID,X,Y,Z", help="identified model-space position (model units)")
-    parser.add_argument("--fit", action="append", required=True, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="single scale reference; provide exactly once")
+    scale_source = parser.add_mutually_exclusive_group(required=True)
+    scale_source.add_argument("--fit", action="append", type=parse_pair, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="single scale reference for an unscaled map; provide exactly once")
+    scale_source.add_argument("--metric", action="store_true", help="map coordinates are already metres (e.g. VIO/ARCore poses); evaluate checks without fitting scale")
     parser.add_argument("--check", action="append", required=True, type=parse_pair, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="held-out tape check; provide exactly three")
     parser.add_argument("--return", dest="return_pair", type=parse_pair, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="optional independently verified same-location return")
     parser.add_argument("--return-state", choices=("unmeasured",), help="explicitly state drift was not measured")
@@ -97,28 +99,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         endpoints = {point.endpoint_id: point for point in endpoints_list}
         if len(endpoints) != len(endpoints_list):
             raise ValueError("endpoint IDs must be unique")
-        if len(args.fit) != 1:
-            raise ValueError("exactly one --fit reference is required")
-        fit_spec = parse_pair(args.fit[0])
-        fit = build_pair(fit_spec, endpoints)
+        fit: Pair | None = None
+        if not args.metric:
+            if len(args.fit) != 1:
+                raise ValueError("exactly one --fit reference is required")
+            fit = build_pair(args.fit[0], endpoints)
         checks = [build_pair(pair, endpoints) for pair in args.check]
-        names = [fit.name, *(pair.name for pair in checks)]
+        names = [*([fit.name] if fit else []), *(pair.name for pair in checks)]
         if len(set(names)) != len(names):
             raise ValueError("fit and check names must be unique")
-        used = {fit.start.endpoint_id, fit.end.endpoint_id}
+        used = {fit.start.endpoint_id, fit.end.endpoint_id} if fit else set[str]()
         for pair in checks:
             measure(pair)
             pair_ids = {pair.start.endpoint_id, pair.end.endpoint_id}
             if len(pair_ids) != 2 or pair_ids & used:
                 raise ValueError(f"{pair.name}: endpoint references must be disjoint")
             used.update(pair_ids)
-        fit_units = measure(fit)
-        scale_m_per_unit = fit.tape_m / fit_units
-        if not math.isfinite(scale_m_per_unit) or scale_m_per_unit <= 0:
-            raise ValueError("fitted scale must be finite and positive")
+        if fit is None:
+            scale_m_per_unit = 1.0
+        else:
+            fit_units = measure(fit)
+            scale_m_per_unit = fit.tape_m / fit_units
+            if not math.isfinite(scale_m_per_unit) or scale_m_per_unit <= 0:
+                raise ValueError("fitted scale must be finite and positive")
         if not any(pair.tape_m > 5 for pair in checks):
             raise ValueError("at least one held-out tape check must exceed 5 m")
-        print(f"Scale: {scale_m_per_unit:.9f} m/model-unit (fit only: {fit.name})")
+        if fit is None:
+            print(f"Scale: {scale_m_per_unit:.9f} m/model-unit (metric map; no tape used for fit)")
+        else:
+            print(f"Scale: {scale_m_per_unit:.9f} m/model-unit (fit only: {fit.name})")
         for pair in checks:
             try:
                 predicted_m = distance(pair.start, pair.end) * scale_m_per_unit
