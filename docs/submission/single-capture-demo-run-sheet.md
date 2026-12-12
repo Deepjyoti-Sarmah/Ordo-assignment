@@ -22,10 +22,10 @@
 
 ## Exact repository checks
 
-Run from the repository root (Python with `jsonschema` installed):
+Run from the repository root (Python with `jsonschema` installed). Decode manifests with `dataset.scene.decode_json` before applying Draft 2020-12 validation: it preserves decimal tokens as `Decimal` and rejects NaN/infinity. Frame IDs follow the schema's mathematical safe-integer policy; fractional values are rejected even if binary floating-point would round them to an integer.
 
 ```sh
-python3 -c 'import json; from pathlib import Path; from jsonschema import Draft202012Validator; s=json.loads(Path("dataset/schema/scene-v1.schema.json").read_text()); m=json.loads(Path("dataset/example/scene.json").read_text()); Draft202012Validator.check_schema(s); Draft202012Validator(s).validate(m); print("schema valid; example valid")'
+python3 -c 'from pathlib import Path; from jsonschema import Draft202012Validator; from jsonschema.validators import extend; from dataset.scene import decode_json, exact_integer; check=extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", lambda checker, value: exact_integer(value) is not None)); s=decode_json(Path("dataset/schema/scene-v1.schema.json").read_text()); m=decode_json(Path("dataset/example/scene.json").read_text()); Draft202012Validator.check_schema(s); check(s).validate(m); print("schema valid; example valid")'
 python3 -W error -m unittest discover -s dataset -v
 python3 dataset/verify.py dataset/example/scene.json
 ```

@@ -38,12 +38,17 @@ class SceneLoaderTests(unittest.TestCase):
         self.assert_rejected_manifest({"version": True, "title": "test", "up_axis": "y"}, "version")
 
     def test_frame_id_uses_exact_safe_json_integer_domain(self) -> None:
-        for token in ("9007199254740993.0", "7.0000000000000001", "7.0", "1e0", "-1", "9007199254740992"):
+        for token in ("9007199254740993.0", "7.0000000000000001", "7.5", "-1", "9007199254740992"):
             with self.subTest(token=token), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "scene.json"
                 path.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":' + token + '}]}]}', encoding="utf-8")
                 with self.assertRaisesRegex(SceneValidationError, "frame_id"):
                     load_scene(path)
+        for token in ("7.0", "1e0"):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "scene.json"
+                path.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":' + token + '}]}]}', encoding="utf-8")
+                self.assertEqual(load_scene(path).objects[0].evidence[0].frame_id, int(token.split(".")[0]) if token == "7.0" else 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scene.json"
             path.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":9007199254740991}]}]}', encoding="utf-8")
@@ -98,11 +103,31 @@ class SceneLoaderTests(unittest.TestCase):
             with self.assertRaisesRegex(SceneValidationError, message):
                 load_scene(path)
 
+    def test_json_nonfinite_constants_rejected_by_cli(self) -> None:
+        import subprocess
+        import sys
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=token), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "scene.json"
+                path.write_text('{"version":1,"title":"x","up_axis":"z","path_m":[[' + token + ',0,0]]}', encoding="utf-8")
+                result = subprocess.run([sys.executable, str(Path(__file__).parent / "verify.py"), str(path)], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_symlink_cycle_before_missing_leaf_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a").symlink_to("b")
+            (root / "b").symlink_to("a")
+            manifest = root / "scene.json"
+            manifest.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":1,"image":"a/missing.jpg"}]}]}', encoding="utf-8")
+            with self.assertRaisesRegex(SceneValidationError, "image"):
+                load_scene(manifest)
+
     def test_nonfinite_coordinates_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scene.json"
             path.write_text('{"version":1,"title":"x","up_axis":"z","path_m":[[NaN,0,0]]}', encoding="utf-8")
-            with self.assertRaisesRegex(SceneValidationError, "finite"):
+            with self.assertRaisesRegex(SceneValidationError, "invalid JSON numeric constant"):
                 load_scene(path)
 
 

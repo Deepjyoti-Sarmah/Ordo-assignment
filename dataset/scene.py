@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from decimal import Decimal, InvalidOperation
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -15,11 +16,16 @@ from urllib.parse import urlsplit
 Vector3 = tuple[float, float, float]
 
 
-class _ExactJsonFloat(str):
-    """Retain decimal/exponent tokens instead of converting them to binary floats."""
-
-
 MAX_FRAME_ID = 9_007_199_254_740_991
+
+
+def exact_integer(value: object) -> int | None:
+    """Return an exact mathematical integer, excluding booleans and non-finite decimals."""
+    if type(value) is int:
+        return value
+    if isinstance(value, Decimal) and value.is_finite() and value == value.to_integral_value():
+        return int(value)
+    return None
 
 
 class SceneValidationError(ValueError):
@@ -55,7 +61,7 @@ def _vector(value: object, where: str) -> Vector3:
         raise SceneValidationError(f"{where} must be a finite three-number vector")
     result: list[float] = []
     for index, number in enumerate(value):
-        if type(number) not in (int, float, _ExactJsonFloat):
+        if type(number) not in (int, float, Decimal):
             raise SceneValidationError(f"{where}[{index}] must be a finite number")
         try:
             converted = float(number)
@@ -65,6 +71,25 @@ def _vector(value: object, where: str) -> Vector3:
             raise SceneValidationError(f"{where}[{index}] must be finite")
         result.append(converted)
     return (result[0], result[1], result[2])
+
+
+def _resolve_checked(path: Path) -> Path:
+    """Resolve components manually so symlink loops are caught even before a missing leaf."""
+    absolute = path.absolute()
+    parts = absolute.parts
+    resolved = Path(parts[0])
+    seen: set[Path] = set()
+    for part in parts[1:]:
+        candidate = resolved / part
+        if candidate.is_symlink():
+            target = candidate.resolve(strict=False)
+            if target in seen or target == candidate:
+                raise RuntimeError("cyclic symbolic link")
+            seen.add(target)
+            # strict resolution detects cycles through existing links independently of leaf existence.
+            candidate.resolve(strict=True)
+        resolved = candidate.resolve(strict=False)
+    return resolved
 
 
 def _safe_asset(root: Path, value: object, where: str) -> str:
@@ -86,9 +111,7 @@ def _safe_asset(root: Path, value: object, where: str) -> str:
     root_resolved = root.resolve()
     try:
         unresolved = root_resolved / value
-        if unresolved.is_symlink() and unresolved.resolve(strict=False) == unresolved:
-            raise RuntimeError("link resolves to itself")
-        candidate = unresolved.resolve(strict=False)
+        candidate = _resolve_checked(unresolved)
     except (OSError, RuntimeError, ValueError) as error:
         raise SceneValidationError(f"{where} cannot be resolved safely (invalid or cyclic link): {error}") from error
     try:
@@ -98,10 +121,23 @@ def _safe_asset(root: Path, value: object, where: str) -> str:
     return value
 
 
+def decode_json(text: str) -> object:
+    """Decode JSON preserving decimal tokens exactly; reject non-standard NaN/infinity."""
+    try:
+        return json.loads(
+            text,
+            parse_float=Decimal,
+            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"invalid JSON numeric constant {token}")),
+        )
+    except (json.JSONDecodeError, InvalidOperation, ValueError) as error:
+        raise SceneValidationError(f"invalid JSON manifest: {error}") from error
+
+
 def load_scene(path: Path) -> Scene:
     """Eagerly decode and validate the full manifest; referenced images are not opened."""
-    data: object = json.loads(path.read_text(encoding="utf-8"), parse_float=_ExactJsonFloat, parse_constant=_ExactJsonFloat)
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+    data = decode_json(path.read_text(encoding="utf-8"))
+    version = exact_integer(data.get("version")) if isinstance(data, dict) else None
+    if not isinstance(data, dict) or version != 1:
         raise SceneValidationError("manifest requires integer version=1")
     if not isinstance(data.get("title"), str) or data.get("up_axis") not in ("y", "z"):
         raise SceneValidationError("manifest requires string title and up_axis y or z")
@@ -118,9 +154,8 @@ def load_scene(path: Path) -> Scene:
             where = f"objects[{i}].evidence[{j}]"
             if not isinstance(item, dict):
                 raise SceneValidationError(f"{where} must be an object")
-            frame_id = item.get("frame_id")
-            # JSON decimal/exponent tokens are kept distinct from integers until validated.
-            if type(frame_id) is not int or not 0 <= frame_id <= MAX_FRAME_ID:
+            frame_id = exact_integer(item.get("frame_id"))
+            if frame_id is None or not 0 <= frame_id <= MAX_FRAME_ID:
                 raise SceneValidationError(f"{where}.frame_id must be an exact JSON integer in [0, {MAX_FRAME_ID}] (JavaScript safe integer range)")
             caption = item.get("caption")
             if "caption" in item and not isinstance(caption, str):
@@ -128,4 +163,4 @@ def load_scene(path: Path) -> Scene:
             image = _safe_asset(root, item["image"], f"{where}.image") if "image" in item else None
             evidence.append(Evidence(frame_id, caption, image))
         objects.append(SceneObject(raw["id"], raw["label"], _vector(raw.get("position_m"), f"objects[{i}].position_m"), tuple(evidence)))
-    return Scene(1, data["title"], data["up_axis"], tuple(_vector(point, f"path_m[{i}]") for i, point in enumerate(raw_path)), tuple(objects))
+    return Scene(version, data["title"], data["up_axis"], tuple(_vector(point, f"path_m[{i}]") for i, point in enumerate(raw_path)), tuple(objects))

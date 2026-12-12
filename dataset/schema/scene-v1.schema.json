@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ordo.example/schema/scene-v1.schema.json",
-  "title": "Ordo local scene manifest v1",
+  "title": "Ordo local scene manifest v1. Frame IDs are mathematical integers in [0, 9007199254740991]; decimal/exponent spellings are allowed only when exactly integral. Implementations must decode decimal tokens without binary-float rounding.",
   "type": "object",
   "required": ["version", "title", "up_axis"],
   "properties": {
