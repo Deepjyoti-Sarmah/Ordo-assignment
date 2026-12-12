@@ -1,0 +1,7 @@
+# Raw captures and agent artifacts never belong on the public remote.
+/data/external/
+/data/raw/
+/.orchestration/
+/.env
+/.env.*
+__pycache__/
