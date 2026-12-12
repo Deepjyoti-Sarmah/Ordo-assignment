@@ -42,7 +42,20 @@ Method change and re-freeze, in order:
 
 Result (frozen thresholds):
 
-- **Registration** under the common frame: held-out RMS 3.6/3.3 cm, uncertainty 3.6 cm. The gate fails on fitness (0.24 < 0.30) because the walks overlap only partly. ICP wanted a 61 cm update; it was rejected and flagged suspicious.
+- **Registration** under the common frame: held-out RMS 3.6/3.3 cm, uncertainty 3.6 cm. Fitness is 0.24, below the 0.30 gate, because the walks overlap only partly. ICP wanted a 61 cm update; it was rejected and flagged suspicious. This run reported registration as failed. A later rule change (below) stops gating fitness under a common frame; rerun with it, every cluster is identical and only the status reads `pass`.
 - **Person:** the 198-voxel `appeared_in_walk2` cluster at y 0.27–1.24 m (x 0.05..0.83, z −3.72..−2.39) is labelled transient, since its last state in walk 2 is free.
 - **Box:** a non-transient `appeared_in_walk2` cluster of 54 voxels, centroid (0.09, 0.26, −3.36), AABB x −0.14..0.27, y 0.07..0.31, z −3.71..−2.99. That is about 0.41 × 0.72 × 0.24 m on a floor at y≈−0.06. Back-projecting after-walk depth at the box in frames 648, 680 and 715 gives a top surface at y≈0.27 and a front face at z≈−3.01, x≈0.0–0.03, inside the cluster box. **The box is localised, but 54 ≤ 57, so it is not above the negative control.** By the frozen rule it cannot be told apart from reconstruction disagreement.
 - **Other clusters:** several `disappeared_since_walk1` clusters below the control (45, 22, 9 voxels) are unexplained.
+
+## Ordo supermarket walks (joint SfM, scale unknown)
+
+Two adapter fixes were needed before change ran on `ordo sfm` output: poses are read from the ledger's reference view, using its fisheye focal length and centre as a pinhole, and up and floor come from the ledger's declared +Z-up frame instead of the cloud. The sparse mono cloud had given an up vector 38° off vertical. Object-level change also needed the reader to accept `ordo objects` inventories (`min_m`/`max_m` boxes, `image` evidence, frame IDs inside evidence). Object-level change had not run on real inventories before this.
+
+**Rule change, made after seeing these results.** Under `--common-frame`, fitness is now reported but not gated; only the held-out residual gates. Fitness measures how much two clouds overlap, and between a 168 k-point sparse mono cloud and a dense stereo cloud it was 0.06. That blocked every object decision, although the frame is shared by construction: all 2,173 images are in one model at 1.17 px.
+
+Results (nominal metres, 1.4 m camera-height prior):
+
+- **Cloud diff:** not usable. Most voxels "appear" wherever only the denser cloud reached; mono vs global shutter's largest cluster spans 18 m. The two dense stereo walks still give 37 clusters above the control. None is reported as a change.
+- **Objects:** see the write-up for the final counts. Every `moved` result is a shelf section. A "shelf section" box is an arbitrary slice of continuous shelving, so each walk slices it differently; these are detection artefacts, not moves.
+- **No ground truth.** The videos carry no recording time, and I don't know whether anything in the store changed between walks.
+

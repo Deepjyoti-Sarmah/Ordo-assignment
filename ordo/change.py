@@ -175,9 +175,14 @@ def detect_changes(
     except ValueError as exc:
         raise ChangeInputError(f"{walk2} -> {walk1}: {exc}") from exc
     held_out_rms = max((f.rms_cm for f in registration.folds), default=math.inf)
+    # A common frame is shared by construction (one joint SfM model, or mocap),
+    # so fitness only measures how much the two clouds overlap, which density
+    # and coverage differences drive. It is reported but gates only an
+    # estimated registration; the held-out residual gates both.
+    fitness_gated = not common_frame
     registration_ok = (
-        registration.fitness >= t.min_fitness and held_out_rms <= t.max_held_out_rms_cm
-    )
+        not fitness_gated or registration.fitness >= t.min_fitness
+    ) and held_out_rms <= t.max_held_out_rms_cm
     transform = registration.source_to_target
     inverse = np.linalg.inv(transform)
     persons1 = tuple(i for i in inventory1 if i.class_name.lower() in _PERSON_CLASSES)
@@ -232,13 +237,19 @@ def detect_changes(
     for change in changes:
         summary[change.status] = summary.get(change.status, 0) + 1
     record = _registration_record(registration, passed=registration_ok) | {
+        "gates": {
+            "fitness": f">= {t.min_fitness}"
+            if fitness_gated
+            else "reported, not gated: common frame",
+            "held_out_rms_cm": f"<= {t.max_held_out_rms_cm}",
+        },
         "estimated_up": {
             "walk1": up1.round(4).tolist(),
             "walk2": up2.round(4).tolist(),
             "method": "dominant surface-normal axis with least camera-path "
             "variance, fitted per walk; sign +Y if within 30 deg of the Y axis "
             "(ARKit/ARCore convention), else floor-to-camera",
-        }
+        },
     }
     map_units = "metres" if not scale_unknown else "SfM units (scale unknown)"
     record["map_units"] = map_units

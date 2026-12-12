@@ -467,6 +467,40 @@ class AdapterTest(unittest.TestCase):
             self.assertFalse(walk.used_default_intrinsics)
             self.assertEqual(walk.declared_up, (0.0, 0.0, 1.0))
 
+    def test_ordo_objects_inventory_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            evidence = [
+                {"frame_id": 0, "image": "frames/frame-000000.jpg", "score": 0.6},
+                {"frame_id": 20, "image": "frames/frame-000020.jpg", "score": 0.7},
+            ]
+            (root / "inventory.json").write_text(
+                json.dumps(
+                    {
+                        "objects": [
+                            {
+                                "id": "shelf-section-01",
+                                "label": "shelf section",
+                                "position_m": [0.0, 5.0, 0.9],
+                                "aabb_m": {
+                                    "min_m": [-1.0, 4.0, 0.0],
+                                    "max_m": [1.0, 6.0, 2.0],
+                                },
+                                "evidence": evidence,
+                            }
+                        ]
+                    }
+                )
+            )
+            (instance,) = read_inventory(root)
+            self.assertEqual(instance.class_name, "shelf section")
+            self.assertAlmostEqual(instance.half_extent_m, math.sqrt(12) / 2)
+            self.assertEqual(instance.frame_ids, ("000000", "000020"))
+            self.assertEqual(
+                instance.evidence_paths,
+                ("frames/frame-000000.jpg", "frames/frame-000020.jpg"),
+            )
+
     def test_missing_centroid_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
@@ -554,6 +588,8 @@ class JointSfmFrameTest(unittest.TestCase):
         self.assertEqual(recovered.tolist(), np.eye(4).tolist())
         self.assertIsNotNone(registration["rejected_icp_update_cm"])
         self.assertEqual(registration["status"], "pass")
+        # Overlap fitness is reported but does not gate a shared frame.
+        self.assertIn("not gated", registration["gates"]["fitness"])
         self.assertTrue(math.isfinite(registration["uncertainty_map_units"]))
         for fold in registration["held_out"]["folds"]:
             self.assertGreater(fold["held_out_points"], 100)

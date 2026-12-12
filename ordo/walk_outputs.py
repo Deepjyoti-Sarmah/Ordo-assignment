@@ -59,9 +59,10 @@ ADAPTER_ASSUMPTIONS: tuple[str, ...] = (
     "Objects dir: inventory.json is a list or an object with 'instances'/"
     "'objects'; each instance has id ('instance_id'|'id'), class ('class'|"
     "'class_name'|'label'), centroid ('centroid_m'|'centroid'|'position_m'), "
-    "optional AABB ('aabb_m'|'aabb' {min,max} or 'aabb_min_m'/'aabb_max_m'), "
-    "frame IDs ('frame_ids'|'supporting_frame_ids'|'frames'), evidence "
-    "('evidence_frames'|'evidence'|'evidence_paths', strings or {path}).",
+    "optional AABB ('aabb_m'|'aabb' {min|min_m,max|max_m} or "
+    "'aabb_min_m'/'aabb_max_m'), frame IDs ('frame_ids'|'supporting_frame_ids'"
+    "|'frames', else each evidence entry's frame_id), evidence "
+    "('evidence_frames'|'evidence'|'evidence_paths', strings or {path|image}).",
     "Evidence paths are relative to the objects dir and already blurred by "
     "the objects step; they are reported, never opened or copied.",
 )
@@ -170,23 +171,24 @@ def read_inventory(directory: Path) -> tuple[ObjectInstance, ...]:
             _first(raw, ("centroid_m", "centroid", "position_m"), path=context),
             context=f"{context} centroid",
         )
+        evidence = _list(raw, ("evidence_frames", "evidence", "evidence_paths"))
+        frames = _list(raw, ("frame_ids", "supporting_frame_ids", "frames"))
+        if not frames:
+            # ordo objects lists frames only inside its evidence entries.
+            frames = [
+                table["frame_id"]
+                for table in map(_as_object, evidence)
+                if table is not None and "frame_id" in table
+            ]
         instances.append(
             ObjectInstance(
                 instance_id=instance_id,
                 class_name=class_name,
                 centroid_m=centroid,
                 half_extent_m=_half_extent(raw, context=context),
-                frame_ids=tuple(
-                    _frame_id(item, context=context)
-                    for item in _list(
-                        raw, ("frame_ids", "supporting_frame_ids", "frames")
-                    )
-                ),
+                frame_ids=tuple(_frame_id(item, context=context) for item in frames),
                 evidence_paths=tuple(
-                    _evidence_path(item, context=context)
-                    for item in _list(
-                        raw, ("evidence_frames", "evidence", "evidence_paths")
-                    )
+                    _evidence_path(item, context=context) for item in evidence
                 ),
             )
         )
@@ -522,7 +524,8 @@ def _camera(value: object, *, context: str) -> PinholeCamera:
 def _half_extent(raw: dict[str, object], *, context: str) -> float:
     box = _as_object(next((raw[k] for k in ("aabb_m", "aabb") if k in raw), None))
     if box is not None:
-        low, high = box.get("min"), box.get("max")
+        low = box.get("min", box.get("min_m"))
+        high = box.get("max", box.get("max_m"))
     else:
         low, high = raw.get("aabb_min_m"), raw.get("aabb_max_m")
     if low is None or high is None:
@@ -539,7 +542,7 @@ def _half_extent(raw: dict[str, object], *, context: str) -> float:
 def _evidence_path(item: object, *, context: str) -> str:
     table = _as_object(item)
     if table is not None:
-        item = table.get("path")
+        item = table.get("path", table.get("image"))
     if not isinstance(item, str) or not item:
         raise WalkOutputError(f"{context}: evidence entries must be paths")
     return item
