@@ -65,6 +65,12 @@ class ChangeThresholds:
     # Geometry diff.
     voxel_m: float = 0.10
     min_cluster_voxels: int = 8
+    # Largest cluster found on a static negative control (the public Stray
+    # Scanner sample split into two overlapping ranges, scripts/
+    # change_selftest.py), recorded before any real revisit was evaluated.
+    # Clusters at or below it are not distinguishable from reconstruction
+    # disagreement between walks and are flagged, not dropped.
+    negative_control_max_voxels: int = 44
 
 
 THRESHOLDS = ChangeThresholds()
@@ -476,6 +482,7 @@ def _clusters(points: NDArray[np.float64], kind: str) -> list[dict[str, object]]
                 "kind": kind,
                 "voxels": len(members),
                 "volume_m3": round(len(members) * t.voxel_m**3, 4),
+                "above_negative_control": len(members) > t.negative_control_max_voxels,
                 "centroid_m": members.mean(axis=0).round(3).tolist(),
                 "aabb_min_m": members.min(axis=0).round(3).tolist(),
                 "aabb_max_m": members.max(axis=0).round(3).tolist(),
@@ -593,12 +600,13 @@ def _markdown(
         "",
         geometry_method,
         "",
-        "| kind | voxels | volume m3 | centroid m |",
-        "|---|---|---|---|",
+        "| kind | voxels | above negative control | volume m3 | centroid m |",
+        "|---|---|---|---|---|",
     ]
     for cluster in clusters:
         lines.append(
-            f"| {cluster['kind']} | {cluster['voxels']} | {cluster['volume_m3']} | "
+            f"| {cluster['kind']} | {cluster['voxels']} | "
+            f"{cluster['above_negative_control']} | {cluster['volume_m3']} | "
             f"{cluster['centroid_m']} |"
         )
     return "\n".join(lines) + "\n"
