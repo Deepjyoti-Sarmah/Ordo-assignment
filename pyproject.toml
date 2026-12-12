@@ -60,6 +60,8 @@ include = [
     "dataset/scene.py",
     "dataset/verify.py",
     "dataset/test_scene.py",
+    "scripts/benchmark/bonn_drift.py",
+    "tests/test_bonn_drift.py",
     "pyproject.toml",
 ]
 
@@ -87,6 +89,8 @@ include = [
     "dataset/scene.py",
     "dataset/verify.py",
     "dataset/test_scene.py",
+    "scripts/benchmark/bonn_drift.py",
+    "tests/test_bonn_drift.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
