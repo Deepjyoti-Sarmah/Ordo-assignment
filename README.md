@@ -70,7 +70,7 @@ Open the printed local URL. Choose a `cloud.ply` from a `map` output. Optionally
 
 ## Dataset
 
-[dataset/](dataset/) holds the JSON schema for scene exports, a loader (`dataset/scene.py`) and a verifier (`dataset/verify.py`). `[PENDING: datasheet and exported scenes]`
+[dataset/](dataset/) holds the JSON schema for scene exports, a loader (`dataset/scene.py`) and a verifier (`dataset/verify.py`). What a scene contains, how it was made, its known errors and its privacy handling: [docs/submission/datasheet.md](docs/submission/datasheet.md).
 
 ## Privacy
 

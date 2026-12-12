@@ -1,15 +1,53 @@
-# Dataset datasheet — handoff status
+# Datasheet: worn-camera spatial scenes
 
-**Status: sample scaffold only; not the final assignment dataset.** This page describes the committed `dataset/example/scene.json`, a synthetic loader fixture. It contains a two-point illustrative path and no objects, capture imagery, or measured coordinates. The numeric path is fixture data, not a metric observation. No real or redacted media is committed.
+## Contents
 
-## Format and intended use
+One **scene** is one walk through one space. It is the files written by `ordo map` and `ordo objects` for that walk:
 
-Version 1 is a local JSON scene manifest for a viewer: required `version` (1), `title`, and `up_axis` (`y` or `z`); optional `path_m` and `objects`. Positions and paths are three-number coordinates nominally in metres. Objects carry stable IDs/labels, positions, and evidence records keyed by integer source `frame_id`; captions and relative image paths are optional. Additional metadata is permitted. Do not duplicate geometry/map data in metadata. See `dataset/schema/scene-v1.schema.json` and `dataset/scene.py`.
+| File | What it holds |
+|---|---|
+| `ledger.json` | One record per source frame:<ul><li>frame ID and timestamp</li><li>4×4 camera-to-world pose</li><li>intrinsics for the RGB and depth images</li><li>depth and confidence file names</li><li>the RGB video sample and its timestamp</li><li>whether the frame was fused</li></ul>Every missing pose, depth or RGB frame carries a stated reason, and the axis and world conventions are given at the top. |
+| `cloud.ply` | Fused coloured points (binary little-endian XYZ RGB), in the world frame and units the ledger declares. |
+| `scene.json` | The manifest that the viewer and `dataset/scene.py` read: title, up axis, camera path and units. It validates against `dataset/schema/scene-v1.schema.json`. |
+| `inventory.json` | Object instances. Each has:<ul><li>label, position, box and view count</li><li>a confidence and a localisation spread</li><li>per-frame evidence: frame ID, timestamp, pixel box and the SHA-256 of the image</li></ul>The file also records the detector name, weights hash and settings, the thresholds, instances dropped for weak support, and suspected duplicates. |
+| `frames/`, `crops/` | Blurred evidence JPEGs referenced by the inventory. |
+| `report.json`, `topdown.png`, `trajectory.csv` | Floor fit, coverage, timings, the plan view and the camera path. |
+| `change_report.json` (per pair of walks) | Registration residuals, frozen thresholds and each change cluster with its kind, size, location and transient flag. |
 
-The stdlib loader validates core shape and finite coordinates, returns frozen typed records, and rejects absolute/traversal evidence image paths. It does not open images, verify that referenced files exist, apply JSON Schema, authenticate provenance, or establish units/accuracy. Schema and loader contracts are intentionally minimal and not a substitute for domain validation.
+`python dataset/verify.py <scene.json>` checks a manifest against the schema and the loader's rules. There is no single export command yet. A scene is the set of files above, written into one folder.
 
-## Provenance, limitations, and release gate
+## Sources
 
-No real capture, poses, intrinsics, calibration, uncertainty, independently validated metric source, or reconstruction result is present. **Scale checks: unavailable/not run. Revisit evidence: unavailable/not provided.** No object/change claims are made. Required evidence for any claimed object is an auditable source frame ID and, when released, a redacted local image path/caption. Missing evidence must be explicitly recorded as unavailable; never replace it with a guessed ID or invented observation. Distinguish sample from final, synthetic from real, and a metric source from independent metric validation.
+| Scene | Pose source | Depth | Units |
+|---|---|---|---|
+| Stray Scanner sample `8653a2142b` | ARKit VIO | iPhone LiDAR, 256×192 | metres |
+| Bonn RGB-D, static and box walks | mocap ground truth | structured light, 640×480 | metres |
+| LaMAR HoloLens 2 sessions | device VIO | ToF | metres |
+| Ordo supermarket, three walks | COLMAP SfM, joint over all walks | none (SfM points) | SfM units until the stereo baseline is known |
 
-Before calling a handoff final: record authorized source/revision and checksum; derive coordinates with stated units, axes, and method; validate scale independently; include per-claim frame evidence and required redacted assets; run schema/loader and viewer checks; inspect paths for traversal and confirm assets resolve; document unavailable checks/results. Privacy gate: obtain authorization, redact identifying media, review exports and metadata for faces/PII/location/credentials, and ensure raw media stays out of Git and artifacts. None of these final gates is claimed complete here.
+Public data keeps its own licence: LaMAR is CC BY-SA 4.0; check Bonn's terms on its page before redistributing. Ordo's footage is private and is not in this repository.
+
+## Method
+
+Each depth frame is paired with a raw RGB video sample by frame ID. A per-capture image test confirms the pairing before any colour is applied. Depth is back-projected through recorded poses with no pose refinement, then fused into voxels kept only if seen from at least two views. The floor is fitted by RANSAC rather than taken from an assumed axis.
+
+Objects come from YOLO detections:
+- the sample uses COCO classes
+- the supermarket uses a store-specific prompt-free YOLOE model
+
+Detections are located in 3D through depth, or through the SfM cloud with a fisheye projection. They merge across frames when they share a class and lie close together. Two detections in the same frame are never merged.
+
+## Known errors
+
+- **Scale:** on Bonn the fused map is about 3% small against the laser scan: 14.4 cm short over 5.29 m. The cause is not isolated.
+- **Surface error against the laser:** 1.68 cm median and 5.66 cm p90 on the box walk; 3.08 / 11.54 cm on the static walk, which fails the gate set before the run.
+- **Labels:** COCO labels are wrong for some store and office objects. One example: a tall cabinet was labelled "refrigerator".
+- **Duplicates:** the merge rule can leave duplicates of the same object. Instances within twice the merge distance are listed in `suspected_duplicates` rather than silently merged.
+- **Change:**
+  - On Bonn, the placed box is found in the right place but is below the noise level measured on a walk compared with itself, so it is not reported.
+  - The transient rule also marked 2 clusters transient on a walk where nothing moved.
+- **Ordo scenes:** no metric scale, no IMU, and no reference measurement, so no accuracy figure exists for them.
+
+## Privacy
+
+Raw recordings never enter Git, issues, logs or CI. Before any evidence image is encoded, every person found by either of two detectors is blurred in memory: the primary model, plus a COCO person model. A person missed by both detectors would stay unblurred. Only blurred frames and crops reach the dataset and viewer. Faces are covered by the person blur; there is no separate face detector. No blurred output has had independent human review.
