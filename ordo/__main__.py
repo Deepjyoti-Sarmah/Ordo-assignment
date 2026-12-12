@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from ordo.bonn import BonnError, convert_bonn
 from ordo.capture import CaptureError
 from ordo.mapping import MapOptions, map_capture
 from ordo.reconstruction import reconstruct
@@ -36,7 +37,45 @@ def main() -> int:
         "--min-view-support", type=int, default=defaults.min_view_support
     )
     mapper.add_argument("--max-depth-m", type=float, default=defaults.max_depth_m)
+    bonn = commands.add_parser(
+        "convert-bonn",
+        help="convert a Bonn RGB-D (TUM-format) sequence into the layout `map` reads",
+    )
+    bonn.add_argument("--sequence", required=True, type=Path)
+    bonn.add_argument("--output", required=True, type=Path)
+    bonn.add_argument("--max-rgb-gap-s", type=float, default=0.02)
+    bonn.add_argument("--max-pose-bracket-s", type=float, default=0.1)
+    bonn.add_argument(
+        "--scale-policy", choices=("publisher", "rigid"), default="publisher"
+    )
     args = parser.parse_args()
+    if args.command == "convert-bonn":
+        sequence: object = args.sequence
+        target: object = args.output
+        if not isinstance(sequence, Path) or not isinstance(target, Path):
+            parser.error("sequence and output must be paths")
+        try:
+            provenance = convert_bonn(
+                sequence,
+                output=target,
+                max_rgb_gap_s=float(args.max_rgb_gap_s),
+                max_pose_bracket_s=float(args.max_pose_bracket_s),
+                scale_policy="rigid" if args.scale_policy == "rigid" else "publisher",
+            )
+        except (BonnError, OSError) as exc:
+            print(f"convert-bonn: {exc}", file=sys.stderr)
+            return 1
+        frames = provenance["frames"]
+        association = provenance["association"]
+        assert isinstance(frames, dict) and isinstance(association, dict)
+        summary: dict[str, object] = {
+            "frames_written": frames["written"],
+            "frames_posed": frames["posed"],
+            "rgb_gap_s_max": association["gap_s_max"],
+            "rgb_gap_s_median": association["gap_s_median"],
+        }
+        print(json.dumps(summary))
+        return 0
     capture: object = args.capture
     output: object = args.output
     if not isinstance(capture, Path) or not isinstance(output, Path):
