@@ -119,7 +119,8 @@ def person_mask(shape: tuple[int, int], boxes: list[PersonBox]) -> NDArray[np.bo
 def blur_people(rgb: NDArray[np.uint8], boxes: list[PersonBox]) -> NDArray[np.uint8]:
     """Return a copy with each box replaced by a heavy blur (unrecognisable).
 
-    The kernel scales with the box so a face cannot be recovered at any size.
+    The box is pixelated to 1/40 of its size (at least 2 cells), then
+    smoothed, so even a face filling the frame is reduced to a few blobs.
     """
     out = rgb.copy()
     for box in boxes:
@@ -128,7 +129,7 @@ def blur_people(rgb: NDArray[np.uint8], boxes: list[PersonBox]) -> NDArray[np.ui
             continue
         small = cv2.resize(
             region,
-            (max(1, region.shape[1] // 16), max(1, region.shape[0] // 16)),
+            (max(2, region.shape[1] // 40), max(2, region.shape[0] // 40)),
             interpolation=cv2.INTER_AREA,
         )
         coarse = cv2.resize(
