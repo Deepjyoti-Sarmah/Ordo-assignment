@@ -423,6 +423,50 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual((frame.camera.width, frame.camera.height), (8, 6))
             self.assertFalse(walk.used_default_intrinsics)
 
+    def test_ordo_sfm_ledger_uses_reference_view_poses(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "cloud.ply").write_text(
+                "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
+                "property float y\nproperty float z\nend_header\n0 0 0\n"
+            )
+            left = [[1, 0, 0, 1.0], [0, 1, 0, 2.0], [0, 0, 1, 3.0], [0, 0, 0, 1]]
+            right = [[1, 0, 0, 9.0], [0, 1, 0, 9.0], [0, 0, 1, 9.0], [0, 0, 0, 1]]
+            fisheye = [500.0, 510.0, 640.0, 360.0, -0.05, 0.0, 0.0, 0.0]
+            (root / "ledger.json").write_text(
+                json.dumps(
+                    {
+                        "intrinsics": {
+                            "left": {"size_px": [1280, 720], "params": fisheye},
+                            "right": {"size_px": [1280, 720], "params": fisheye},
+                        },
+                        "world": "floor-aligned output frame, +Z up, floor z = 0",
+                        "summary": {"reference_view": "left"},
+                        "frames": [
+                            {"frame_id": 0, "views": {"right": {"pose": {}}}},
+                            {
+                                "frame_id": 10,
+                                "views": {
+                                    "left": {"pose": {"camera_to_world": left}},
+                                    "right": {"pose": {"camera_to_world": right}},
+                                },
+                            },
+                        ],
+                    }
+                )
+            )
+            walk = read_walk_map(root)
+            (frame,) = walk.frames
+            self.assertEqual(frame.camera_to_world.tolist(), left)
+            camera = frame.camera
+            self.assertEqual(
+                (camera.fx, camera.fy, camera.cx, camera.cy),
+                (500.0, 510.0, 640.0, 360.0),
+            )
+            self.assertEqual((camera.width, camera.height), (1280, 720))
+            self.assertFalse(walk.used_default_intrinsics)
+            self.assertEqual(walk.declared_up, (0.0, 0.0, 1.0))
+
     def test_missing_centroid_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)

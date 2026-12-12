@@ -164,8 +164,7 @@ def detect_changes(
             map1, map2 = _scaled(map1, metres_per_unit), _scaled(map2, metres_per_unit)
             inventory1 = _scaled_inventory(inventory1, metres_per_unit)
             inventory2 = _scaled_inventory(inventory2, metres_per_unit)
-        up1 = estimate_up(map1.points_m, _camera_positions(map1.frames))
-        up2 = estimate_up(map2.points_m, _camera_positions(map2.frames))
+        up1, up2 = _up(map1), _up(map2)
         registration = register_clouds(
             map2.points_m,
             map1.points_m,
@@ -339,12 +338,25 @@ def _depth_source(capture: Path | None) -> DepthSource | None:
     return depth_of
 
 
+def _up(walk: WalkMap) -> NDArray[np.float64]:
+    if walk.declared_up is not None:
+        return np.array(walk.declared_up, dtype=np.float64)
+    return estimate_up(walk.points_m, _camera_positions(walk.frames))
+
+
 def _nominal_metres_per_unit(walk: WalkMap) -> float:
     """Scale making the median camera height above the floor 1.4 m.
 
-    Up is first estimated on a copy normalised to a 20 m robust extent, so
-    the 5 cm working voxels are meaningful whatever the SfM unit is.
+    A map that declares +Z up with floor z = 0 is used as declared. Otherwise
+    up is estimated on a copy normalised to a 20 m robust extent, so the 5 cm
+    working voxels are meaningful whatever the SfM unit is.
     """
+    if walk.declared_up is not None:
+        up = np.array(walk.declared_up, dtype=np.float64)
+        height = float(np.median(_camera_positions(walk.frames) @ up))
+        if height <= 0:
+            raise ValueError("cannot infer scale: cameras are not above the floor")
+        return _NOMINAL_CAMERA_HEIGHT_M / height
     extent = np.percentile(walk.points_m, 95, axis=0) - np.percentile(
         walk.points_m, 5, axis=0
     )

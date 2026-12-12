@@ -35,6 +35,12 @@ ADAPTER_ASSUMPTIONS: tuple[str, ...] = (
     "Map dir: point cloud is cloud.ply, else the single *.ply; ascii or "
     "binary_little_endian; vertex x/y/z in metres in the walk's native world "
     "frame; colours and other vertex properties are ignored.",
+    "Map dir: an ordo sfm ledger.json (summary.reference_view set) gives "
+    "frames[].views[<reference view>].pose.camera_to_world; that view's fisheye "
+    "fx, fy, cx, cy are used as a pinhole, which under-counts visibility; "
+    "positions are SfM units, so pass --scale-unknown. When its world text "
+    "declares '+Z up' and 'floor z = 0', up is (0, 0, 1) and the floor is z = 0 "
+    "instead of being estimated from the cloud.",
     "Map dir: camera poses come from ordo map's ledger.json (frames[].pose."
     "camera_to_world 4x4, frames[].intrinsics_depth_px + depth_size_px; "
     "unposed frames skipped), else trajectory.json (list, or object with "
@@ -93,6 +99,9 @@ class WalkMap:
     points_m: NDArray[np.float64]
     frames: tuple[CameraFrame, ...]
     used_default_intrinsics: bool
+    # Set when the map declares a floor-aligned frame (``ordo sfm``: +Z up,
+    # floor z = 0); callers use it instead of estimating up from the cloud.
+    declared_up: tuple[float, float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -113,7 +122,24 @@ def read_walk_map(directory: Path) -> WalkMap:
     frames, defaulted = _read_trajectory(directory)
     if not frames:
         raise WalkOutputError(f"{directory}: trajectory has no frames")
-    return WalkMap(points_m=points, frames=frames, used_default_intrinsics=defaulted)
+    return WalkMap(
+        points_m=points,
+        frames=frames,
+        used_default_intrinsics=defaulted,
+        declared_up=_declared_up(directory),
+    )
+
+
+def _declared_up(directory: Path) -> tuple[float, float, float] | None:
+    """(0, 0, 1) when ledger.json's ``world`` declares +Z up with floor z = 0."""
+    path = directory / "ledger.json"
+    if not path.is_file():
+        return None
+    top = _as_object(_load_json(path))
+    world = top.get("world") if top is not None else None
+    if isinstance(world, str) and "+Z up" in world and "floor z = 0" in world:
+        return (0.0, 0.0, 1.0)
+    return None
 
 
 def read_inventory(directory: Path) -> tuple[ObjectInstance, ...]:
@@ -265,6 +291,9 @@ def _read_ledger(path: Path) -> tuple[CameraFrame, ...]:
     items = _as_list(top.get("frames"))
     if items is None:
         raise WalkOutputError(f"{path}: missing frames list")
+    summary = _as_object(top.get("summary"))
+    if summary is not None and "reference_view" in summary:
+        return _read_sfm_ledger(path, top, items, view=summary["reference_view"])
     frames: list[CameraFrame] = []
     for index, item in enumerate(items):
         context = f"{path}: frame {index}"
@@ -288,6 +317,55 @@ def _read_ledger(path: Path) -> tuple[CameraFrame, ...]:
                 frame_id=frame_id,
                 camera_to_world=_pose(pose, context=f"{context} ({frame_id})"),
                 camera=_camera(intrinsics, context=f"{context} ({frame_id})"),
+            )
+        )
+    return tuple(frames)
+
+
+def _read_sfm_ledger(
+    path: Path, top: dict[str, object], items: list[object], *, view: object
+) -> tuple[CameraFrame, ...]:
+    """Posed frames of the reference view from ``ordo sfm``'s ledger.json.
+
+    The view's fisheye focal length and centre are used as a pinhole camera.
+    A pinhole sees less of a fisheye frame than the lens does, so visibility
+    is under-counted and change detection claims fewer removals.
+    """
+    if not isinstance(view, str):
+        raise WalkOutputError(f"{path}: summary.reference_view must be a string")
+    cameras = _as_object(top.get("intrinsics"))
+    entry = _as_object(cameras.get(view)) if cameras is not None else None
+    params = _as_list(entry.get("params")) if entry is not None else None
+    size = _as_list(entry.get("size_px")) if entry is not None else None
+    if params is None or len(params) < 4 or size is None or len(size) != 2:
+        raise WalkOutputError(f"{path}: missing intrinsics for view {view!r}")
+    camera = _camera(
+        dict(
+            zip(
+                ("fx", "fy", "cx", "cy", "width", "height"),
+                [*params[:4], *size],
+                strict=True,
+            )
+        ),
+        context=f"{path} view {view}",
+    )
+    frames: list[CameraFrame] = []
+    for index, item in enumerate(items):
+        context = f"{path}: frame {index}"
+        raw = _as_object(item)
+        if raw is None:
+            raise WalkOutputError(f"{context}: expected an object")
+        views = _as_object(raw.get("views"))
+        record = _as_object(views.get(view)) if views is not None else None
+        pose = _as_object(record.get("pose")) if record is not None else None
+        if pose is None:
+            continue
+        frame_id = _frame_id(raw.get("frame_id"), context=context)
+        frames.append(
+            CameraFrame(
+                frame_id=frame_id,
+                camera_to_world=_pose(pose, context=f"{context} ({frame_id})"),
+                camera=camera,
             )
         )
     return tuple(frames)
