@@ -22,6 +22,32 @@ class SampleRgbTests(unittest.TestCase):
                     module.extract(root, root / "out")
             self.assertFalse((root / "out").exists())
 
+    def test_nonempty_output_is_rejected_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "depth").mkdir()
+            (root / "depth" / "000000.png").touch()
+            output = root / "out"
+            output.mkdir()
+            marker = output / "old.png"
+            marker.write_bytes(b"keep")
+            with self.assertRaisesRegex(ValueError, "must be empty"):
+                module.extract(root, output, allow_ambiguous=True)
+            self.assertEqual(marker.read_bytes(), b"keep")
+
+    def test_audit_reports_hypotheses_without_writes_or_verified_pairs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            (source / "depth").mkdir()
+            (source / "depth" / "000000.png").touch()
+            (source / "odometry.csv").write_text("timestamp, frame\n1.0, 000000\n1.1, 000001\n")
+            with patch.object(module, "run", side_effect=['{"packets":[{"pts_time":"-0.066667","flags":"K_"}]}', "0.000000\n"]):
+                report = module.inspect(source)
+            self.assertEqual(report["verified_pair_count"], 0)
+            self.assertEqual(report["ambiguous_pair_count"], 1)
+            self.assertEqual(len(report["hypotheses"]), 3)
+            self.assertFalse((source / "rgb_depth_map.json").exists())
+
     def test_fixture_selection_and_uncertainty_fields(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

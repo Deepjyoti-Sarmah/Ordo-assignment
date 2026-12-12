@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract Stray Scanner RGB frames against source frame IDs.
+"""Audit RGB/depth timing hypotheses and optionally extract uncertain RGB frames.
 
 Evidence note: the sample HEVC stream has 412 packets; the first packet is
 keyframe PTS -0.066667 and is discarded by FFmpeg, while decoded frames start
@@ -11,7 +11,8 @@ The default is deliberately fail-closed. --allow-ambiguous permits extraction
 for local inspection, and the JSON labels each association as uncertain.
 Outputs contain unredacted capture media; keep them local and unpublished.
 
-Usage: python3 scripts/sample_rgb.py [--source DIR] --output DIR [--allow-ambiguous]
+Usage: python3 scripts/sample_rgb.py --source DIR --audit
+       python3 scripts/sample_rgb.py --source DIR --output DIR --allow-ambiguous
 Requires ffmpeg and ffprobe. Does not alter depth or perform projection.
 """
 from __future__ import annotations
@@ -24,16 +25,40 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_SOURCE = Path("/home/deepjyoti/Documents/Assigment/Ordo-assignment/data/external/stray-scanner/8653a2142b")
-
-
 def run(args: list[str]) -> str:
     result = subprocess.run(args, check=True, capture_output=True, text=True)
     return result.stdout
 
 
+def inspect(source: Path) -> dict[str, object]:
+    """Report stream counts and unverified timing hypotheses without writing images."""
+    ids = sorted(int(p.stem) for p in (source / "depth").glob("*.png") if re.fullmatch(r"\d{6}", p.stem))
+    if not ids:
+        raise ValueError(f"No six-digit depth frame IDs in {source / 'depth'}")
+    packets = json.loads(run(["ffprobe", "-v", "error", "-show_packets", "-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time,flags", "-of", "json", str(source / "rgb.mp4")])).get("packets", [])
+    frames = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", str(source / "rgb.mp4")]).splitlines()
+    with (source / "odometry.csv").open(newline="") as stream:
+        timestamps = [float(row["timestamp"]) for row in csv.DictReader(stream)]
+    steps = [b - a for a, b in zip(timestamps, timestamps[1:])]
+    return {"source": str(source), "depth_id_count": len(ids), "depth_id_range": [ids[0], ids[-1]],
+            "packet_count": len(packets), "decoded_frame_count": len([f for f in frames if f.strip()]),
+            "first_packet_pts_seconds": packets[0].get("pts_time") if packets else None,
+            "first_packet_flags": packets[0].get("flags") if packets else None,
+            "first_decoded_pts_seconds": next((f.split(",")[0] for f in frames if f.strip()), None),
+            "odometry_row_count": len(timestamps), "odometry_first_timestamp": timestamps[0],
+            "odometry_last_timestamp": timestamps[-1], "odometry_step_min_seconds": min(steps),
+            "odometry_step_max_seconds": max(steps), "verified_pair_count": 0,
+            "ambiguous_pair_count": len(ids), "hypotheses": [
+                "retained-packet ordinal maps decoded frame 0 to lowest depth ID (unverified)",
+                "PTS-based pairing requires an unproven common clock or offset (unverified)",
+                "one or more skipped/preroll frames may explain count/timing differences (unverified)"],
+            "confidence": "unresolved; no image-based alignment assessment performed"}
+
+
 def extract(source: Path, output: Path, *, allow_ambiguous: bool = False) -> int:
     """Extract ordinal-preserving RGB PNGs; refuse unverified pairing by default."""
+    if output.exists() and any(output.iterdir()):
+        raise ValueError(f"Output directory must be empty; refusing to overwrite/count existing files: {output}")
     depth_dir = source / "depth"
     ids = sorted(int(p.stem) for p in depth_dir.glob("*.png") if re.fullmatch(r"\d{6}", p.stem))
     if not ids:
@@ -68,11 +93,17 @@ def extract(source: Path, output: Path, *, allow_ambiguous: bool = False) -> int
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--audit", action="store_true", help="print compact counts and hypotheses without extracting images")
     parser.add_argument("--allow-ambiguous", action="store_true")
     args = parser.parse_args()
     try:
+        if args.audit:
+            print(json.dumps(inspect(args.source), indent=2))
+            return 0
+        if args.output is None:
+            parser.error("--output is required unless --audit is selected")
         count = extract(args.source, args.output, allow_ambiguous=args.allow_ambiguous)
     except (ValueError, subprocess.CalledProcessError, OSError) as exc:
         print(f"sample_rgb: {exc}", file=sys.stderr)
