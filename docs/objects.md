@@ -60,3 +60,11 @@ To view the results, open the viewer (`viewer/`), choose `context.ply`, `invento
 - Pairing is checked only by the temporal edge test. Spatial RGB/depth registration relies on ARKit's shared field of view.
 - Large or partly seen objects (tables, shelves) give view-dependent centroids. `localization_spread_m` shows this.
 - No ground-truth inventory exists. Counts are detector-derived and have not been audited.
+
+## Pinned sample result (8653a2142b, local run, not audited)
+
+Run on commit `057cfa8` with the defaults (stride 5, yolo11m-seg at 960 px, CPU). Host: 12-core x86_64 Linux, shared with other jobs (load average about 30). Total time was 1819 s, of which 1631 s was detection over 83 frames. On an idle host expect roughly 2.5 s per frame.
+
+- Pairing: `verified_by_image_check`. Offset 0 won 123 of 136 checked frames, with a mean edge correlation of 0.34 against 0.13 at ±1.
+- Instances: 32 supported (seen in at least 2 frames) across 11 COCO classes: book 6, bottle 2, chair 11, cup 3, dining table 1, keyboard 1, laptop 2, mouse 2, refrigerator 1, sink 1, tv 2. 16 single-view candidates were excluded and 23 same-class pairs are flagged for review (21 of them co-visible). Two same-frame contained duplicates were suppressed. No people were detected.
+- Spot checks of the evidence crops: `cup-01` and `cup-02` are two different paper cups seen together, so they are correct and distinct. `sink-01` is the wall sink, correct. `tv-01` and `tv-02` are two different monitors, correct. `refrigerator-01` is a tall dark cabinet, so the class is **wrong**. `laptop-01` is a tablet with a keyboard cover, so the class is approximate. The six `book` instances are a stacked pile and cannot be confirmed as distinct books. Chair uniqueness (11) has not been audited against the room.
