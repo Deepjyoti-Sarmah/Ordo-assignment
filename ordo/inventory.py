@@ -166,6 +166,8 @@ def build_inventory(
         seen_samples += 1
         height, width = sample.image.shape[:2]
         rgb_size = (width, height)
+        # K's image domain: a converter's declared size wins, as in `ordo map`.
+        k_size = index.track.declared_calibration_size or rgb_size
         # Pairing check on the same stream: depth k against samples k-3..k+3.
         window.append(_area_resize(sample.image, (depth_shape[0], depth_shape[1])))
         centre_id = by_ordinal.get(sample.ordinal + OFFSETS[0])
@@ -174,14 +176,14 @@ def build_inventory(
             and centre_id in usable
             and int(centre_id) % _PAIRING_CHECK_EVERY == 0
         ):
-            depth = read_observation(index, centre_id, image_size=rgb_size).depth_m
+            depth = read_observation(index, centre_id, image_size=k_size).depth_m
             scores = score_offsets(depth, list(window))
             if scores is not None:
                 pairing_scores.append(scores)
         frame_id = by_ordinal.get(sample.ordinal)
         if frame_id is None or frame_id not in detect_ids:
             continue
-        observation = read_observation(index, frame_id, image_size=rgb_size)
+        observation = read_observation(index, frame_id, image_size=k_size)
 
         def localize(
             detection: Detection,
@@ -196,7 +198,7 @@ def build_inventory(
                 min_points=settings.min_points,
             )
 
-        collector.process(
+        redacted = collector.process(
             sample.image,
             frame_id=frame_id,
             decoded_index=sample.ordinal,
@@ -206,7 +208,7 @@ def build_inventory(
             localize=localize,
         )
         if settings.write_cloud:
-            points, colours = _context_points(observation, sample.image)
+            points, colours = _context_points(observation, redacted)
             cloud_points.append(points)
             cloud_colours.append(colours)
     pairing = judge_pairing(pairing_scores)
@@ -315,7 +317,7 @@ def build_walk_inventory(
             )
 
         frame_id = f"{frame.frame_id:06d}"
-        collector.process(
+        _ = collector.process(
             image,
             frame_id=frame_id,
             decoded_index=frame.frame_id,
@@ -407,8 +409,12 @@ class _Collector:
         timestamp_s: float | None,
         quarter_turns: QuarterTurns,
         localize: Callable[[Detection], Localization | None],
-    ) -> None:
-        """Detect on one source raster, blur people, localize the rest."""
+    ) -> NDArray[np.uint8]:
+        """Detect on one source raster, blur people, localize the rest.
+
+        Returns the person-blurred raster; callers that keep colour from this
+        frame (the context cloud) must use it, never ``image``.
+        """
         height, width = image.shape[:2]
         if self.rgb_size not in (None, (width, height)):
             raise InventoryError(
@@ -424,7 +430,8 @@ class _Collector:
             for d in detections
             if d.label == PERSON_LABEL and d.score >= settings.person_score
         ]
-        jpeg, scale = _redacted_evidence(image, people, quarter_turns)
+        redacted = _blur_people(image, people)
+        jpeg, scale = _encode_evidence(redacted, quarter_turns)
         self.records[frame_id] = _FrameRecord(
             frame_id=frame_id,
             decoded_index=decoded_index,
@@ -458,6 +465,7 @@ class _Collector:
                     localization=located,
                 )
             )
+        return redacted
 
     def write(
         self,
@@ -689,10 +697,10 @@ def _area(detection: Detection) -> int:
     return int(max(0.0, right - left) * max(0.0, bottom - top))
 
 
-def _redacted_evidence(
-    image: NDArray[np.uint8], people: list[Detection], quarter_turns: QuarterTurns
-) -> tuple[bytes, float]:
-    """Blur people at source resolution, then rotate upright, downscale, encode."""
+def _blur_people(
+    image: NDArray[np.uint8], people: list[Detection]
+) -> NDArray[np.uint8]:
+    """Return a copy of the source raster with every person box and mask blurred."""
     picture = Image.fromarray(image)
     if people:
         blurred = picture.filter(ImageFilter.GaussianBlur(radius=max(image.shape) / 40))
@@ -708,9 +716,14 @@ def _redacted_evidence(
                 canvas |= person.mask
         mask = Image.fromarray(canvas.astype(np.uint8) * 255)
         picture = Image.composite(blurred, picture, mask)
-    upright = Image.fromarray(
-        np.ascontiguousarray(np.rot90(np.asarray(picture), quarter_turns))
-    )
+    return np.asarray(picture).copy()
+
+
+def _encode_evidence(
+    redacted: NDArray[np.uint8], quarter_turns: QuarterTurns
+) -> tuple[bytes, float]:
+    """Rotate an already person-blurred raster upright, downscale and encode it."""
+    upright = Image.fromarray(np.ascontiguousarray(np.rot90(redacted, quarter_turns)))
     scale = min(1.0, EVIDENCE_LONG_SIDE_PX / max(upright.size))
     if scale < 1.0:
         upright = upright.resize(

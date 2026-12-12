@@ -349,6 +349,31 @@ class InventoryCommandTests(TestCase):
         self.assertEqual(report["frames"]["with_people_blurred"], 1)
         self.assertTrue((output / "context.ply").read_bytes().startswith(b"ply\n"))
 
+    def test_context_cloud_colours_come_from_the_blurred_frame(self) -> None:
+        # The person box covers the checkerboard (pure 0/255) in every detected
+        # frame, so any unblurred colour in context.ply would be 0 or 255.
+        person = detection("person", (40, 0, 64, 24), score=0.3)
+        cup = detection("cup", (20, 16, 36, 32))
+        output = self.root / "blurred-cloud"
+        build_inventory(
+            self.capture,
+            output=output,
+            samples=self.samples(),
+            sample_count=11,
+            detector=ScriptedDetector({i: [cup, person] for i in range(3)}),
+            settings=InventorySettings(stride=5, merge_distance_m=0.5),
+        )
+        data = (output / "context.ply").read_bytes()
+        body = data[data.index(b"end_header\n") + len(b"end_header\n") :]
+        vertex = np.frombuffer(
+            body,
+            dtype=[("xyz", "<f4", (3,)), ("rgb", "u1", (3,))],
+        )
+        self.assertGreater(len(vertex), 0)
+        board = vertex["rgb"][(vertex["rgb"] != 90).any(axis=1)]
+        self.assertGreater(len(board), 0)
+        self.assertFalse(np.isin(board, (0, 255)).all(axis=1).any())
+
     def test_refuses_nonempty_output(self) -> None:
         output = self.root / "out"
         output.mkdir()
