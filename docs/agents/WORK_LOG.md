@@ -39,3 +39,19 @@ Entry format:
 - **2026-12-12 11:41 UTC · orchestrator · visible independent Herdr panes** — Opened four named tabs in Ordo-assignment: P05 source-frame ledger `t9f`, F01 fallback dry run `t9g`, G01 analytic dense geometry fixture `t9h`, and D03 training contract design `t9j`, all pinned to `ba14ee5` with non-overlapping file ownership. None claims real acceptance or a fallback release. Bonn metadata candidate `37719c7d` sent for detached review; instructed the in-progress scale, inventory, revisit and privacy owners to finish exact verified commits (privacy approval still needs an expected derivative hash). Resumed Bonn transfer live; no real reconstruction duplicated and no private artifacts shared.
 
 - **2026-12-12 12:35 UTC · #2–#15 · orchestrator · integration** — At user direction (prior runner panes stopped on usage limits), merged 13 tested candidates into `integration/first-reconstruction`: #2 `ce22ca9`, viewer `132a432`, dataset `903679b`, phone preview `3a5fb72`, phone resample `ade9e7b`, RGB audit `3df3891`, M01 `fe6e488`, C01 `91c334a`, B01 `6f31bad`, PR01 `9e5f4b4`, G01 fixture `04aa398`, F01 runbook `d7a1dd6`, D03 design `8a5f1c3`. Earlier reviews of `903679b` and `3a5fb72` left open gaps; these merges are user-approved integration, not new acceptance. Reconciled in `bc2956e` (ignore probe vs `*.ply`, jsonschema dev dep). Checks at `bc2956e`: 61 tests + 14 dataset tests OK, ruff/format/pyright clean, viewer build OK. Sample rerun from integrated tree exit 0, `inconclusive` (wall p90 0.34 cm; feature gate unmeasured). Dense map/ledger and object inventory dispatched to two isolated worktrees. Uncommitted P05 attempt folded into the map lane. Not pushed.
+
+- **2026-12-12 14:35 UTC · orchestrator · second integration wave** — Merged into `integration/first-reconstruction`, each after ruff, format, strict pyright and the full test and dataset suites. Exceptions are noted inline.
+  - Scale fix (`69bb8eb`: `--metric`, unambiguous redaction mappings).
+  - Dense map (`0e9e64a`). Map rerun at `32ffbe3` gave the same cloud, pairing, floor and frame counts.
+  - Depth/MultiScan reconcile (`32ffbe3`).
+  - Change detection (`55cd18c`).
+  - Objects (`dd607ae`). Old CaptureIndex attributes renamed to `index.track`.
+  - Bonn (`bb2e424`).
+  - LaMAR (`95940ca`). Committed with one failing test because `| tail` hid the exit status. Fixed in `1237fc7`; later checks use `pipefail`.
+  - Floor-aware change and transients (`e5036b8`).
+  - Objects on SfM walks (`524e977`). Took the branch's `inventory.py` and reapplied the rename; the viewer build also passed.
+  - Verified runs:
+    - Bonn laser: after-walk median 1.68 cm, p90 5.66 cm (pass); before-walk 3.08 / 11.54 cm (fail); 5.147 m against 5.291 m on the laser.
+    - Bonn change v3: person labelled transient. Box localised as a 54-voxel cluster, below the frozen 57-voxel control. Registration gate fails on fitness 0.24; rejected ICP update 61.3 cm.
+  - Write-up (`6548ad1`) and README (`1abe9b0`) updated.
+  - Supermarket joint SfM is running (feature matching done, 2,173 images); no walk outputs yet. Not pushed.
