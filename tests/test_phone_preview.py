@@ -123,11 +123,11 @@ class PhonePreviewTests(unittest.TestCase):
             destination = base / "destination"
             destination.mkdir()
             alias.symlink_to(destination, target_is_directory=True)
-            out = alias / "new.ply"
+            out = alias / "new.json"
             run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 2)
             self.assertIn("unignored Git output path", run.stderr)
-            self.assertFalse((destination / "new.ply").exists())
+            self.assertFalse((destination / "new.json").exists())
 
     def test_mismatched_manifest_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
