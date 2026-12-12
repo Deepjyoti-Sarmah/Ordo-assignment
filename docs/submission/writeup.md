@@ -26,13 +26,15 @@ On Ordo's walks I claim no change. The clouds differ 20× in density, so the clo
 
 ## 2. Hardware feedback
 
-1. **Record IMU and calibration with the video.** Without them, gravity, scale and the fisheye model all had to be estimated.
-2. **Stamp frames at mid-exposure on the IMU clock.** A one-frame offset at walking pace is 3–7 cm.
-3. **Track with the global-shutter pair.** Rolling shutter is worse on every stereo measure: 1.73 against 1.17 px reprojection, 10× the rotation scatter, 5× worse rectified rows, a third of the dense points, and 7.9° toe-in against 1.2°.
-4. **Publish the stereo baseline.** It gives metric scale for free.
-5. **Cap exposure near 4 ms** and add gain or light; blur at walking speed likely broke my phone runs.
-6. **Keep the wide fisheye, and ship its calibration.** It keeps features in view through aisle turns.
-7. **Consider ToF depth for close range.** The LiDAR walk held sub-centimetre wall consistency where video alone gave no map.
+Measured on Ordo's footage ([hardware](../validation/hardware.md)); distances are nominal (1.4 m camera height).
+
+1. **Record IMU and calibration with the video.** The files hold only H.264 video and AAC audio, a clean 30.000 fps with no dropped frames, so gravity, scale and the fisheye model all had to be estimated. The self-calibrated rolling-shutter fisheye isn't valid to the image edge: 270 observations there can't be projected.
+2. **Stamp frames at mid-exposure on the IMU clock.** A one-frame offset at the measured walking speed costs 2.2 cm median, 3.1 cm p90, plus 1.1–1.4° of rotation at p90.
+3. **Track with the global-shutter pair.** Rolling-shutter skew is measurable: 6.7 and 3.5 ms readout in the two rolling-shutter cameras and 3.7 ms on mono, against none for global shutter. The rolling-shutter pair also has 1.73 against 1.17 px reprojection, 5× worse rectified rows, a third of the dense points and 7.9° toe-in against 1.2°.
+4. **Publish the stereo baseline.** It is 0.0517 map units on the global-shutter pair; one number in metres gives the map its scale.
+5. **Cap exposure near 4 ms**, adding gain or light. Blur follows rotation, not walking speed: 16% of mono frames turning at 30–60°/s are blurred, against 3.7% otherwise. At the p90 turn rate, 4 ms smears 1.6 px; 16 ms smears 6.5 px.
+6. **Keep the wide fisheye, and ship its calibration.** 54% of global-shutter feature observations fall outside a central 90° view, and 48% of its 3D points are never seen inside one.
+7. **Consider ToF depth for close range.** The LiDAR walk held sub-centimetre wall consistency where phone video alone gave no map; Ordo's footage can't test this.
 
 ## 3. Scale: 1,000 hours a week from 200 wearers
 
