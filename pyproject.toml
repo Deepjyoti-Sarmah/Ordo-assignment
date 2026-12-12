@@ -68,6 +68,8 @@ include = [
     "tests/test_hardware_evidence.py",
     "scripts/benchmark/scale_priors.py",
     "tests/test_scale_priors.py",
+    "scripts/benchmark/floor_tiles.py",
+    "tests/test_floor_tiles.py",
     "pyproject.toml",
 ]
 
@@ -103,6 +105,8 @@ include = [
     "tests/test_hardware_evidence.py",
     "scripts/benchmark/scale_priors.py",
     "tests/test_scale_priors.py",
+    "scripts/benchmark/floor_tiles.py",
+    "tests/test_floor_tiles.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
