@@ -8,7 +8,7 @@ python3.12 -m venv .venv-phone
 .venv-phone/bin/python scripts/phone/sfm_pilot.py /private/path/generated-walk.mp4 --output /private/path/sfm-run
 ```
 
-Requires CPython 3.12, `ffmpeg`/`ffprobe`, and the pinned CPU pycolmap wheel (`pycolmap==3.11.1`). No native COLMAP executable, GPU, privileged install, or separate reconstruction command is used. `--interval` defaults to 1 second; `--max-frames` defaults to 120 and is capped there. The destination must be empty (or absent) and must not contain the source video. Output within the checkout is rejected unless its resolved path is Git-ignored; external paths are allowed. Symlinks are resolved before this check. Prefer `/tmp` or an ignored output directory. Failures identify the stage and never claim success without a registered model and nonempty PLY.
+Requires CPython 3.12, FFmpeg with `showinfo` and `-fps_mode`, and the pinned CPU PyCOLMAP wheel (`pycolmap==3.11.1`). No native COLMAP executable or GPU is used. `--interval` defaults to 1 second; `--max-frames` defaults to 120 and is capped there. In one sequential decode, each sample is the next available frame at or after its requested tick; no container-duration seek is used. Each `frames.json` row preserves both the requested tick and the decoded presentation time on FFmpeg’s input timeline. Images are bounded at 1280 px on the longest edge; extraction requests at most 3072 SIFT features per image. CPU matching uses five sequential offsets plus bounded longer offsets. Appearance-based loop detection is disabled, so neither revisits nor loop closure are verified. No network or vocabulary tree is used. The destination must be empty (or absent) and must not contain the source video. Output within the checkout is rejected unless its resolved path is Git-ignored; external paths are allowed. Symlinks are resolved before this check. Prefer `/tmp` or an ignored output directory. Failures identify the stage and never claim success without a registered model and nonempty PLY.
 
 ## Deterministic local smoke fixture
 
@@ -20,9 +20,9 @@ This tiny generated translated-texture fixture has no captured imagery and is no
 .venv-phone/bin/python -c 'import json; r=json.load(open("/tmp/ordo-phone-p01-run/registration.json")); print(r["registered_images"], "/", r["sampled_frames"])'
 ```
 
-Expected final output: `6 / 6`. Both fixture and reconstruction outputs are outside the checkout. Generator requires only Python standard library and ffmpeg; do not check its outputs into Git.
+On FFmpeg 9.0.2 and PyCOLMAP 3.11.1 the smoke run registered 5 of 6 samples and exported poses and a nonempty PLY. The exact registration count is not a cross-platform assertion. Both fixture and reconstruction outputs are outside the checkout. Generator requires only Python standard library and ffmpeg; do not check its outputs into Git.
 
-The run writes sampled images and `frames.json` with requested source timestamps, a pycolmap database and sparse models, `model.txt` with camera/image pose exports, `sparse.ply`, and `registration.json` with selected-model registered image names/times and total frame sample times. Coordinates and translations are unscaled arbitrary SfM units; COLMAP image poses are world-to-camera quaternion and translation. Keep all run data private.
+The run writes sampled images and `frames.json` with requested and actual decoded source timestamps, a pycolmap database and sparse models, `model.txt` with camera/image pose exports, `sparse.ply`, and `registration.json` with selected-model registered image names/times and total frame sample times. Coordinates and translations are unscaled arbitrary SfM units; COLMAP image poses are world-to-camera quaternion and translation. Keep all run data private.
 
 Textured views with translational parallax are required. Rotation-only footage, blur, repeated/poor texture, rolling shutter, or exposure changes can prevent registration. The synthetic textured-parallax acceptance fixture must register multiple frames; actual user footage is explicitly not run in this ticket.
 
