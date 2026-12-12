@@ -55,6 +55,8 @@ include = [
     "tests/test_map_redaction.py",
     "tests/test_walk_*.py",
     "tests/test_sfm_outputs.py",
+    "scripts/benchmark/bonn_distances.py",
+    "tests/test_bonn_distances.py",
     "pyproject.toml",
 ]
 
@@ -77,6 +79,8 @@ include = [
     "tests/test_map_redaction.py",
     "tests/test_walk_*.py",
     "tests/test_sfm_outputs.py",
+    "scripts/benchmark/bonn_distances.py",
+    "tests/test_bonn_distances.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
