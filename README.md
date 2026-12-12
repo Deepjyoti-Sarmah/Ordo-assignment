@@ -1,23 +1,81 @@
-# Ordo spatial mapping take-home
+# Spatial data from a worn camera
 
-This project will turn two worn-camera walks into a metric 3D map, an object inventory linked to source frames, and a documented change between visits. The current pipeline reconstructs one legacy development capture locally; it does not yet validate the final phone footage.
+Ordo take-home. This pipeline turns walks from a body-worn camera into a coloured 3D map, a floor-aligned top-down plan, a deduplicated object inventory whose entries link back to blurred source frames, and a report of what changed between two walks. Each stage writes its own measurements and its own failure reasons. A result that fails a check is reported as failing.
 
-## Reconstruct the development sample
+- **Write-up (Part H):** [docs/submission/writeup.md](docs/submission/writeup.md)
+- **Datasets used:** Ordo's three supermarket walks (private, not in this repo), the Stray Scanner LiDAR sample, Bonn RGB-D Dynamic (two walks of one room plus a laser scan), and LaMAR HoloLens 2 sessions.
 
-See [sample setup, reproduction, and report interpretation](docs/first-reconstruction.md). The geometry milestone requires both gates to pass; producing the artifacts alone is not a pass.
+## Setup
 
-## Start an agent session
+Requirements: Python 3.13 and [uv](https://docs.astral.sh/uv/). The viewer also needs Node 20 or later. CPU only; no GPU needed.
 
-Requirements: Git, Python 3.10+, Pi 1.9.1+ with an authenticated `openai-codex` provider, and an authenticated `gh` CLI for tracker operations.
-
-```bash
-python3 scripts/agents.py orchestrate
+```sh
+uv sync --locked --python 3.13                  # core pipeline and checks
+uv sync --locked --python 3.13 --group detect   # adds YOLO for `ordo objects`
+uv sync --locked --python 3.13 --extra depth    # adds Depth Anything for `ordo depth`
 ```
 
-Start with `/skill:to-spec` or an existing approved spec. Use `/to-ticket` to draft its GitHub issue graph and `/implement-spec <spec-ref>` to run it. See [the agent workflow](docs/agents/workflow.md) for ticket manifests, parallel dispatch, independent review, and retry policy.
+Checks: `uv run ruff check`, `uv run ruff format --check`, `uv run pyright`, `uv run python -m unittest discover -s tests`, `uv run python -m unittest discover -s dataset -p 'test_*.py'`. The tests build their own tiny fixtures and download nothing.
 
-```bash
-python3 -m unittest discover -s tests -p test_agents.py -v
+## Commands
+
+All commands run as `uv run --locked python -m ordo <command>`. Outputs go wherever `--output` points; keep them out of Git.
+
+| Command | Input | Output |
+|---|---|---|
+| `map` | a capture in Stray Scanner layout (RGB video, depth PNGs, poses, intrinsics) | `cloud.ply`, `topdown.png`, `trajectory.csv`, `ledger.json` (per-frame pose and pairing evidence), `report.json` (floor fit, coverage, timings) |
+| `objects` | the same capture | `inventory.json` and blurred evidence crops for each object instance |
+| `change` | two `map` outputs, optionally with their inventories and captures | `change_report.json` and `change_report.md` (registration residuals, and each change marked added, missing, moved, transient or not observed) |
+| `reconstruct` | the Stray Scanner sample | three-view cloud plus the cross-view consistency gate |
+| `convert-bonn` | a Bonn RGB-D sequence (TUM format) | a capture `map` can read |
+| `convert-lamar` | a LaMAR HoloLens session | a capture `map` can read |
+| `convert-multiscan` | a MultiScan Android export | a capture `map` can read |
+| `depth` | a capture without depth | estimated depth, scale-fitted to the poses |
+
+`--help` on any command lists its options.
+
+## Reproduce the results
+
+**LiDAR sample (Parts B, D, E).** Download and verify the sample as described in [docs/first-reconstruction.md](docs/first-reconstruction.md), then:
+
+```sh
+uv run --locked python -m ordo map --capture data/external/stray-scanner/8653a2142b --output out/sample/map
+uv run --locked python -m ordo objects --capture data/external/stray-scanner/8653a2142b --output out/sample/objects
 ```
 
-The public repository must not contain raw capture media, agent transcripts, or credentials. Publish only redacted outputs and share any original recordings through an authorised channel.
+**Accuracy against a laser scan (Part C).** Commands and results are in [docs/validation/bonn-run.md](docs/validation/bonn-run.md). That page covers converting both Bonn walks, mapping them and comparing each map with the Leica scan.
+
+**Change between two walks (Part F).**
+
+```sh
+uv run --locked python -m ordo change \
+  --walk1 out/bonn/before/map --walk2 out/bonn/after/map \
+  --capture1 out/bonn/before/converted --capture2 out/bonn/after/converted \
+  --common-frame --output out/bonn/change
+```
+
+Thresholds are fixed in code and were set from a static control before each Bonn run. The method and the control are described in [docs/validation/change.md](docs/validation/change.md).
+
+**Head-worn walk (LaMAR).** See [docs/capture/lamar.md](docs/capture/lamar.md).
+
+**Ordo supermarket walks.** `[PENDING: SfM commands and outputs]`
+
+## Viewer
+
+```sh
+cd viewer && npm ci && npm run dev
+```
+
+Open the printed local URL. Choose a `cloud.ply` from a `map` output. Optionally add its `scene.json` (walk path) or an `inventory.json` from `ordo objects`. Click an object to see its class, position and blurred evidence frames. The viewer runs entirely in the browser and uploads nothing. See [viewer/README.md](viewer/README.md).
+
+## Dataset
+
+[dataset/](dataset/) holds the JSON schema for scene exports, a loader (`dataset/scene.py`) and a verifier (`dataset/verify.py`). `[PENDING: datasheet and exported scenes]`
+
+## Privacy
+
+Raw recordings, including Ordo's footage, never enter Git, issues, logs or CI. `ordo objects` blurs every detected person in memory before any image is written. Two person detectors run, and a person found by either is blurred. Only blurred crops reach the dataset and the viewer. Details: [docs/validation/redacted-evidence.md](docs/validation/redacted-evidence.md).
+
+## How this was built
+
+I wrote the specs and reviewed the work. Coding agents implemented tickets in parallel git worktrees, and every merge into the integration branch was re-checked (lint, strict types, full tests) before it landed. The process is in [docs/agents/workflow.md](docs/agents/workflow.md) and the history in [docs/agents/WORK_LOG.md](docs/agents/WORK_LOG.md). `python3 scripts/agents.py orchestrate` starts an agent session; it needs Pi 1.9.1 or later with an authenticated provider, and the `gh` CLI.

@@ -11,3 +11,4 @@ __pycache__/
 /.venv-phone/
 # Detector weights and other local caches.
 /.cache/
+/out/
