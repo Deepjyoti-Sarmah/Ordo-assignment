@@ -29,6 +29,7 @@ from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
 THIN_VOXEL_M = 0.005
+SEARCH_CAP_M = 0.15  # above the p90 gate (8 cm); farther points count as the cap
 # Frozen before evaluation; planes are named by the laser-frame boxes that select
 # them: (min xyz, max xyz) in metres. Box selection is by geometry only.
 PLANE_BOXES: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {}
@@ -120,14 +121,19 @@ def main() -> int:
     low, high = laser.min(axis=0).astype(np.float64), laser.max(axis=0).astype(np.float64)
     reference = thin(laser, THIN_VOXEL_M).astype(np.float64)
     del laser
+    print(f"reference thinned to {len(reference)} points", flush=True)
     tree = cKDTree(reference)
+    print("tree built", flush=True)
     cloud = read_map_ply(args.map_cloud)
     inside = np.all((cloud >= low) & (cloud <= high), axis=1)
-    distance_cm = tree.query(cloud[inside], workers=-1)[0] * 100.0
+    # Bounded search keeps the query fast; anything farther counts as the cap.
+    distance_m = tree.query(cloud[inside], distance_upper_bound=SEARCH_CAP_M, workers=-1)[0]
+    distance_cm = np.minimum(distance_m, SEARCH_CAP_M) * 100.0
     result: dict[str, object] = {
         "method": "laser_scan",
         "registration": "none (publisher pose chain)",
         "reference_thin_voxel_m": THIN_VOXEL_M,
+        "distance_cap_m": SEARCH_CAP_M,
         "reference_points_after_thinning": len(reference),
         "map_points": len(cloud),
         "map_points_inside_section_bounds": int(inside.sum()),
@@ -136,6 +142,7 @@ def main() -> int:
             "median": float(np.median(distance_cm)),
             "p90": float(np.percentile(distance_cm, 90)),
             "under_5cm_fraction": float(np.mean(distance_cm < 5.0)),
+            "at_cap_fraction": float(np.mean(distance_cm >= SEARCH_CAP_M * 100.0)),
         },
     }
     if CORNERS:
