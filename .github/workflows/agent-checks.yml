@@ -33,6 +33,8 @@ jobs:
           persist-credentials: false
       - name: Install uv
         run: pipx install uv==0.9.16
+      - name: Install ffmpeg (video tests call ffprobe)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Test generated fixtures and agent runner
         run: uv run --locked --python 3.13 python -m unittest discover -s tests -v
       - name: Lint
