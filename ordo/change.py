@@ -1,8 +1,8 @@
 """Align walk 2 to walk 1 and report object- and geometry-level changes.
 
-All reported positions are metres in walk 1's native world frame unless a
-field says ``native``. Thresholds are frozen in ``THRESHOLDS`` before any
-input is read and are copied verbatim into the report.
+Positions are in walk 1's world frame unless marked ``native``. Metric
+fields are nominal for unknown-scale maps. Frozen decision constants are
+copied into the report separately from the measured object-noise threshold.
 """
 
 import json
@@ -57,6 +57,8 @@ class ChangeThresholds:
     move_k: float = 3.0
     # Floor for object-centroid repeatability between independent detections.
     min_move_cm: float = 15.0
+    min_structural_matches: int = 5
+    structural_p90_multiplier: float = 3.0
     # Same-class instances farther apart than this are not matched.
     match_radius_m: float = 2.0
     # Visibility: a location counts as seen through (free) if at least this
@@ -81,6 +83,9 @@ class ChangeThresholds:
 
 
 THRESHOLDS = ChangeThresholds()
+DEFAULT_STRUCTURAL_CLASSES = frozenset(
+    {"shelf section", "shelf", "fridge/freezer", "fridge"}
+)
 
 _PERSON_CLASSES = frozenset({"person", "people", "pedestrian", "human"})
 _NOMINAL_CAMERA_HEIGHT_M = 1.4
@@ -115,6 +120,17 @@ class ObjectChange:
     observed_by_other_walk_frame_ids: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ObjectNoise:
+    structural_classes: tuple[str, ...]
+    count: int
+    median_cm: float | None
+    p90_cm: float | None
+    move_threshold_cm: float
+    threshold_source: Literal["measured", "baseline"]
+    reason: str
+
+
 def detect_changes(
     *,
     walk1: Path,
@@ -126,6 +142,7 @@ def detect_changes(
     scale_unknown: bool = False,
     capture1: Path | None = None,
     capture2: Path | None = None,
+    structural_classes: frozenset[str] = DEFAULT_STRUCTURAL_CLASSES,
 ) -> dict[str, object]:
     """Write ``change_report.json`` and ``change_report.md``; return the report.
 
@@ -137,6 +154,11 @@ def detect_changes(
     reported in map units. Nominal metres are not measurements.
     ``capture1``/``capture2``: the walks' capture dirs; their per-frame depth
     replaces the fused-cloud visibility proxy (metric maps only).
+    ``structural_classes`` replaces the default anchor labels (case-insensitive,
+    ignoring surrounding whitespace; empty disables anchors). These instances
+    are omitted from ``objects``. Their matched centroid distances contribute
+    to ``objects_noise`` in cm (nominal for SfM); with at least five matches and
+    passing registration, three times the p90 can raise the move threshold.
 
     Raises WalkOutputError for unreadable inputs, ChangeInputError when the
     clouds cannot be registered at all, and OSError for output failures. A
@@ -207,7 +229,7 @@ def detect_changes(
         depth_of=_depth_source(capture2),
     )
 
-    changes = _object_changes(
+    changes, noise = _object_changes(
         inventory1,
         inventory2,
         transform=transform,
@@ -218,6 +240,9 @@ def detect_changes(
         registration_ok=registration_ok,
         objects1=objects1 or Path(),
         objects2=objects2 or Path(),
+        structural_classes=frozenset(
+            c.strip().casefold() for c in structural_classes if c.strip()
+        ),
     )
     clusters = _geometry_changes(
         map1.points_m,
@@ -260,6 +285,16 @@ def detect_changes(
     native = np.array(registration.source_to_target)
     native[:3, 3] /= metres_per_unit
     record["transform_walk2_to_walk1_map_units"] = native.round(6).tolist()
+    noise_record = asdict(noise)
+    for key, value in (
+        ("median", noise.median_cm),
+        ("p90", noise.p90_cm),
+        ("move_threshold", noise.move_threshold_cm),
+    ):
+        noise_record[f"{key}_cm"] = None if value is None else round(value, 2)
+        noise_record[f"{key}_map_units"] = (
+            None if value is None else _map_units(value / 100, metres_per_unit)
+        )
     report: dict[str, object] = {
         "schema": "ordo.change_report.v1",
         "frames": "positions are metres in walk 1 native world unless 'native'",
@@ -314,6 +349,7 @@ def detect_changes(
         "registration": record,
         "summary": summary,
         "objects": [asdict(change) for change in changes],
+        "objects_noise": noise_record,
         "geometry_changes": {
             "voxel_m": t.voxel_m,
             "method": _GEOMETRY_METHOD,
@@ -325,6 +361,7 @@ def detect_changes(
         registration=registration,
         summary=summary,
         changes=changes,
+        noise=noise,
         clusters=clusters,
         geometry_method=_GEOMETRY_METHOD,
     )
@@ -493,7 +530,8 @@ def _object_changes(
     registration_ok: bool,
     objects1: Path,
     objects2: Path,
-) -> list[ObjectChange]:
+    structural_classes: frozenset[str],
+) -> tuple[list[ObjectChange], _ObjectNoise]:
     t = THRESHOLDS
     uncertainty = registration.uncertainty_cm
     threshold = max(t.move_k * uncertainty, t.min_move_cm)
@@ -503,10 +541,48 @@ def _object_changes(
     native2 = np.array([i.centroid_m for i in inventory2]).reshape(-1, 3)
     centroids2 = apply(transform, native2)
     pairs = _match(inventory1, inventory2, centroids1, centroids2)
-    changes: list[ObjectChange] = []
+    structural1, structural2 = (
+        {
+            i
+            for i, item in enumerate(group)
+            if item.class_name.strip().casefold() in structural_classes
+        }
+        for group in (inventory1, inventory2)
+    )
+    displacements: dict[tuple[int, int], float] = {}
     for i, j in pairs:
         offset: NDArray[np.float64] = centroids2[j] - centroids1[i]
-        displacement = float(np.linalg.norm(offset)) * 100
+        displacements[i, j] = float(np.linalg.norm(offset)) * 100
+    samples = [d for (i, _), d in displacements.items() if i in structural1]
+    median = float(np.median(samples)) if samples else None
+    p90 = float(np.percentile(samples, 90)) if samples else None
+    source: Literal["measured", "baseline"] = "baseline"
+    if len(samples) < t.min_structural_matches:
+        reason = f"fewer than {t.min_structural_matches} structural matches; baseline threshold retained"
+    elif not registration_ok:
+        reason = (
+            "registration failed its gate; structural displacements are diagnostic only"
+        )
+    else:
+        assert p90 is not None
+        threshold = max(threshold, t.structural_p90_multiplier * p90)
+        source = "measured"
+        reason = (
+            f"max(baseline threshold, {t.structural_p90_multiplier:g} × structural p90)"
+        )
+    noise = _ObjectNoise(
+        structural_classes=tuple(sorted(structural_classes)),
+        count=len(samples),
+        median_cm=median,
+        p90_cm=p90,
+        move_threshold_cm=threshold,
+        threshold_source=source,
+        reason=reason,
+    )
+    changes: list[ObjectChange] = []
+    for (i, j), displacement in displacements.items():
+        if i in structural1:
+            continue
         if not registration_ok:
             status: ObjectStatus = "inconclusive"
             reason = "registration failed its gate; displacement not interpretable"
@@ -532,10 +608,10 @@ def _object_changes(
                 observed_by_other_walk_frame_ids=(),
             )
         )
-    matched1 = {i for i, _ in pairs}
-    matched2 = {j for _, j in pairs}
-    lonely1 = [i for i in range(len(inventory1)) if i not in matched1]
-    lonely2 = [j for j in range(len(inventory2)) if j not in matched2]
+    decided1 = structural1 | {i for i, _ in pairs}
+    decided2 = structural2 | {j for _, j in pairs}
+    lonely1 = [i for i in range(len(inventory1)) if i not in decided1]
+    lonely2 = [j for j in range(len(inventory2)) if j not in decided2]
     if lonely1:
         # Where did walk 2 look? Query walk-1 locations in walk-2's frame.
         query = apply(inverse, centroids1[lonely1])
@@ -584,7 +660,7 @@ def _object_changes(
                     observed_by_other_walk_frame_ids=seen.free[k] or seen.occupied[k],
                 )
             )
-    return changes
+    return changes, noise
 
 
 def _absence(
@@ -837,14 +913,15 @@ def _markdown(
     registration: Registration,
     summary: dict[str, int],
     changes: list[ObjectChange],
+    noise: _ObjectNoise,
     clusters: list[dict[str, object]],
     geometry_method: str,
 ) -> str:
     lines = [
         "# Change report: walk 2 vs walk 1",
         "",
-        "Positions are metres in walk 1's world frame. Thresholds were frozen in "
-        "code before any input was read (see `thresholds` in the JSON).",
+        "Positions are in walk 1's world frame. Frozen decision constants are "
+        "listed under `thresholds` in the JSON.",
         "",
         f"Map units: **{record['map_units']}**; metres per map unit "
         f"{record['nominal_metres_per_map_unit']} (nominal unless the map is metric).",
@@ -883,6 +960,11 @@ def _markdown(
         "```",
         "",
         "## Objects",
+        "",
+        f"Structural classes (excluded from decisions): {', '.join(noise.structural_classes) or 'none'}.",
+        f"Localisation noise: {noise.count} matches, median {_fmt(noise.median_cm)} cm, "
+        f"p90 {_fmt(noise.p90_cm)} cm (nominal for SfM).",
+        f"Move threshold: {_fmt(noise.move_threshold_cm)} cm ({noise.threshold_source}; {noise.reason}).",
         "",
         f"Summary: {json.dumps(summary)}",
         "",
