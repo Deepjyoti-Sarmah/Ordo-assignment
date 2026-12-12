@@ -109,3 +109,59 @@ The aisle and shelf values were also inputs to the consensus, so they show what 
 - Aisle width measures the nearest obstacle on each side. Products, carts or shoppers in the slice narrow it.
 - Walking speed was rejected by the consistency check. It was not removed by hand.
 - Mount height, rig hardware and fridge type are unknown. No human reviewed the detector boxes used for shelf footprints.
+
+## Floor-tile check (attempted; INCONCLUSIVE)
+
+This was an attempt to measure the map's scale independently of the priors above. The method: measure the floor-tile pitch in SfM units, then divide a standard tile size by it. **It produced no measurement.** The ESTIMATED scale above stands unchanged and unconfirmed.
+
+Run (reads the private run outputs; writes JSON only):
+
+```sh
+uv run --locked python scripts/benchmark/floor_tiles.py \
+  --run .orchestration/ordo-run --output .orchestration/score-gaps/floor-tiles
+```
+
+Output: `.orchestration/score-gaps/floor-tiles/floor_tiles.json` (Git-ignored). The run takes about 15 minutes on 4 threads. Synthetic tests are in `tests/test_floor_tiles.py`. A generated tiled floor with a known pitch is recovered to within 1% from a point-cloud raster and to within 2% from a ray-traced OpenCV-fisheye image warped back to the floor. The tests also cover rectangular tiles (both pitches, not harmonics), a featureless floor (low correlation), fisheye projection against OpenCV, occlusion masking, and the candidate table.
+
+### Do tiles exist?
+
+Yes. Native-resolution mono crops of the aisle floor show a light, square-tiled floor with faint grout lines. Where the camera looks across an open area, the grid is plainly visible to the eye. Brown strips run along some shelf bases. The grout contrast is very low: a few grey levels, close to the JPEG block noise and the motion blur.
+
+### Method
+
+- **One estimator for both paths.** The top-down raster is high-passed (Gaussian σ = 0.25 × the largest pitch searched). For each orientation (2° steps, refined to 0.25°), it is projected onto the axis normal to one family of grout lines. The profile's autocorrelation gives the period: the smallest lag within 85% of the best correlation, so 2P is not reported as P. Axis B is searched within ±5° of axis A + 90°. A periodogram was tried first and dropped: narrow grout lines put more power in the 3rd–5th harmonics than in the fundamental, so the periodogram picked P/3.
+- **Search range.** 0.12–0.75 SfM units, which covers 30 cm to 100 cm tiles at any scale from 1.3 to 2.5 m/unit.
+- **Cloud.** The test uses the dense voxel clouds (0.0089-unit voxels) of GS, RS, joint and mono. Floor points are those within ±0.02 of the local floor height (the median z per 0.25-unit cell), binned into 0.01-unit cells and analysed in 2.4-unit windows that are at least 30% covered.
+- **Images.** Every second sampled frame is used, from the reference view of each walk. The fisheye image is blurred (σ = 1.5 px, against JPEG blocks) and warped onto z = 0 with the ledger pose and the OpenCV-fisheye intrinsics. The patch covers 3 × 3 camera heights, centred 1.8 camera heights ahead, at camera height / 200 per cell. Cells are dropped when the ray meets the floor more than 4 camera heights away, or when the joint cloud's obstacles block the line of sight: shelves, fridges and people, meaning cells with at least 15 points between 0.12 and 2.5 units above the floor. A frame is analysed only if at least 15% of the patch remains.
+- **Acceptance.** Both axes need an autocorrelation of at least 0.6. On a featureless synthetic floor the noise maximum reaches about 0.4 (the test bound is 0.5). The synthetic tiled floors score 0.8–0.9. The JSON also records every finite sample and a clustering check. That check counts the samples inside the densest ±6% pitch window and compares the count with what an even spread over the search range would give, which is what noise produces.
+
+### Results
+
+| Walk / method | Windows or frames analysed | Accepted (both axes ≥ 0.6) | Finite two-axis samples | Correlation (weaker axis), median / max | Densest ±6% pitch window (units) | Count vs. noise expectation |
+| --- | --- | --- | --- | --- | --- | --- |
+| cloud, stereo_gs | 1 window (26 at ≥10% coverage) | 0 | 1 | 0.36 / 0.36 | — | — |
+| cloud, stereo_rs | 0 | 0 | 0 | — | — | — |
+| cloud, joint | 2 windows (32 at ≥10% coverage) | 0 | 1 | 0.32 / 0.32 | — | — |
+| cloud, mono (sparse) | 0 | 0 | 0 | — | — | — |
+| images, mono | 56 of 200 frames | 0 | 19 frames (38 pitches) | 0.14 / 0.43 | 0.573 | 9 vs 2.5 |
+| images, stereo_gs | 8 of 216 frames | 0 | 0 | — | — | — |
+| images, stereo_rs | 27 of 228 frames | 0 | 0 | — | — | — |
+
+No walk or method produced a pitch, so there is no per-candidate table of implied m/unit. In an exploratory run with coverage relaxed to 10%, the cloud windows gave pitches spread over the whole 0.12–0.75 search range at noise-level correlation (0.2–0.57).
+
+**Why it failed.**
+- **Cloud.** The tiled floor is nearly textureless. SGBM stereo reconstructs it in only about 5% of the floor cells, mostly next to shelf bases, so there is almost no floor to rasterise.
+- **Images.** The aisle strip left after the occlusion mask is narrow: often less than two of the largest searched pitches across. One axis therefore often has no measurable period. Where both axes do have one, the grout signal is below the noise from JPEG compression, motion blur and specular streaks.
+- **Stereo cameras.** The GS and RS reference views (856×480) look down at the floor less often than mono, and at lower resolution.
+
+**One weak hint, not a result.** The mono image pitches are more concentrated than noise: 9 of 38 fall within ±6% of 0.573 units, where an even spread would put 2.5. If 0.573 units were a real tile pitch, only the 1.00 m candidate would fall inside the prior 95% interval (1.75 m/unit). The 0.80 m tile gives 1.40 and the 0.60 m tile gives 1.05. But every one of these samples failed the correlation acceptance (median 0.14). The value sits near the top of the search range, where an aisle-length texture or the shelf-base edges can also produce a period. The mono patches are also aisle-aligned, which can produce the same lag. This hint must not be used as a scale.
+
+### Verdict
+
+**Inconclusive.** Tiles exist, but this data does not yield a tile pitch with either method. Nothing here confirms or contradicts 1.78 m/unit (95% 1.54–2.05). The scale remains ESTIMATED.
+
+### Verified and not verified
+
+- Verified: the floor is tiled with visible grout lines, from native-resolution mono crops. Both pipelines recover a known pitch on synthetic data (unit tests). The fisheye projection matches `cv2.fisheye.projectPoints`. The real-data run completed on all three walks and the joint cloud.
+- Not verified: the tile size of this store, and whether tiles are square. The grout and tile orientation relative to the aisles was not established. No human checked the warped views frame by frame; I looked at one aisle frame and one cloud window. The weak mono cluster at 0.573 units is unexplained.
+- **What would make it work:** hand-picked frames where the camera looks across an open, well-lit tiled area (as in the mono crop where the grid is visible), at native resolution without JPEG recompression. Or, more simply, one tape measurement of a tile, which would fix the pitch's metric value directly. Ordo's stereo baseline remains the exact fix.
