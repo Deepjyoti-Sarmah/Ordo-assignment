@@ -27,7 +27,13 @@ class Pair:
 
 
 def distance(a: Endpoint, b: Endpoint) -> float:
-    return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
+    try:
+        result = math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+    except OverflowError as exc:
+        raise ValueError("endpoint distance overflowed") from exc
+    if not math.isfinite(result):
+        raise ValueError("endpoint distance must be finite")
+    return result
 
 
 def measure(pair: Pair) -> float:
@@ -49,7 +55,7 @@ def parse_endpoint(value: str) -> Endpoint:
         raise argparse.ArgumentTypeError("endpoint coordinates must be numbers") from exc
     if not all(math.isfinite(coord) for coord in coords):
         raise argparse.ArgumentTypeError("endpoint coordinates must be finite")
-    return Endpoint(fields[0].strip(), *coords)
+    return Endpoint(fields[0].strip(), coords[0], coords[1], coords[2])
 
 
 def parse_pair(value: str) -> Pair:
@@ -75,7 +81,7 @@ def build_pair(spec: Pair, endpoints: dict[str, Endpoint]) -> Pair:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", action="append", type=parse_endpoint, required=True, metavar="ID,X,Y,Z", help="identified model-space position (model units)")
-    parser.add_argument("--fit", required=True, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="single scale reference")
+    parser.add_argument("--fit", action="append", required=True, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="single scale reference; provide exactly once")
     parser.add_argument("--check", action="append", required=True, type=parse_pair, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="held-out tape check; provide exactly three")
     parser.add_argument("--return", dest="return_pair", type=parse_pair, metavar="NAME,START_ID,END_ID,TAPE_METRES", help="optional independently verified same-location return")
     parser.add_argument("--return-state", choices=("unmeasured",), help="explicitly state drift was not measured")
@@ -86,10 +92,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if len(args.check) != 3:
             raise ValueError("exactly three --check pairs are required")
         endpoints_list: list[Endpoint] = args.endpoint
+        if any(not point.endpoint_id.strip() for point in endpoints_list):
+            raise ValueError("endpoint IDs must be non-empty")
         endpoints = {point.endpoint_id: point for point in endpoints_list}
         if len(endpoints) != len(endpoints_list):
             raise ValueError("endpoint IDs must be unique")
-        fit_spec = parse_pair(args.fit)
+        if len(args.fit) != 1:
+            raise ValueError("exactly one --fit reference is required")
+        fit_spec = parse_pair(args.fit[0])
         fit = build_pair(fit_spec, endpoints)
         checks = [build_pair(pair, endpoints) for pair in args.check]
         names = [fit.name, *(pair.name for pair in checks)]
@@ -97,18 +107,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("fit and check names must be unique")
         used = {fit.start.endpoint_id, fit.end.endpoint_id}
         for pair in checks:
+            measure(pair)
             pair_ids = {pair.start.endpoint_id, pair.end.endpoint_id}
             if len(pair_ids) != 2 or pair_ids & used:
                 raise ValueError(f"{pair.name}: endpoint references must be disjoint")
             used.update(pair_ids)
         fit_units = measure(fit)
-        scale_m_per_unit = fit_units / fit.tape_m
+        scale_m_per_unit = fit.tape_m / fit_units
+        if not math.isfinite(scale_m_per_unit) or scale_m_per_unit <= 0:
+            raise ValueError("fitted scale must be finite and positive")
         if not any(pair.tape_m > 5 for pair in checks):
             raise ValueError("at least one held-out tape check must exceed 5 m")
         print(f"Scale: {scale_m_per_unit:.9f} m/model-unit (fit only: {fit.name})")
         for pair in checks:
-            predicted_m = distance(pair.start, pair.end) / scale_m_per_unit
-            signed_cm = (predicted_m - pair.tape_m) * 100
+            try:
+                predicted_m = distance(pair.start, pair.end) * scale_m_per_unit
+                signed_cm = (predicted_m - pair.tape_m) * 100
+            except OverflowError as exc:
+                raise ValueError(f"{pair.name}: check calculation overflowed") from exc
+            if not math.isfinite(predicted_m) or not math.isfinite(signed_cm):
+                raise ValueError(f"{pair.name}: check output must be finite")
             print(f"Check {pair.name}: signed_error_cm={signed_cm:+.3f} absolute_error_cm={abs(signed_cm):.3f} tape_m={pair.tape_m:.3f}")
         if args.return_pair:
             if not args.return_optimization:
@@ -116,7 +134,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             ret = build_pair(args.return_pair, endpoints)
             if not math.isfinite(ret.tape_m) or ret.tape_m < 0:
                 raise ValueError("verified return distance must be finite and non-negative")
-            print(f"Verified return drift ({args.return_optimization} loop optimization): {distance(ret.start, ret.end) / scale_m_per_unit:.3f} m")
+            try:
+                drift_m = distance(ret.start, ret.end) * scale_m_per_unit
+            except OverflowError as exc:
+                raise ValueError("verified return calculation overflowed") from exc
+            if not math.isfinite(drift_m):
+                raise ValueError("verified return output must be finite")
+            print(f"Verified return drift ({args.return_optimization} loop optimization): {drift_m:.3f} m")
         else:
             if args.return_state != "unmeasured" or not args.return_reason:
                 raise ValueError("provide --return NAME,... with verification stage, or --return-state unmeasured --return-reason")

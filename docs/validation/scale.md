@@ -16,7 +16,7 @@ python3 scripts/measure_scale.py \
   --return-reason 'no independently confirmed same-location return'
 ```
 
-The endpoint coordinates are explicitly supplied in model units, with unique IDs. The named `fit` pair alone determines scale: 4 m / 2 model units = 0.5 m/model-unit. The three held-out references are disjoint from the fit and one another. The deliberately altered `mid` span predicts 4.8 m against a 4.4 m tape value, yielding +10 cm signed error and 10 cm absolute error. The 12 m `long` reference meets the >5 m check requirement. Check lengths are never used to adjust scale. These are constructed values demonstrating arithmetic and validation only, not empirical accuracy evidence.
+The endpoint coordinates are explicitly supplied in model units, with unique IDs. The named `fit` pair alone determines scale: 4 metres / 2 model units = 2 m/model unit. The three held-out references are disjoint from the fit and one another. The deliberately altered `mid` span predicts 4.8 m against a 4.4 m tape value, yielding +40 cm signed error and 40 cm absolute error. The 12 m `long` reference meets the strictly-greater-than-5 m check requirement. Check lengths are never used to adjust scale. These are constructed values demonstrating arithmetic and validation only, not empirical accuracy evidence.
 
 To run CLI tests: `python3 -m unittest discover -s tests -v`.
 
