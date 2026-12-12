@@ -15,6 +15,7 @@ from ordo.lamar import (
     ConvertOptions,
     LamarError,
     RigidTransform,
+    assign_depth,
     convert_session,
     gravity_up_alignment,
     nearest_within,
@@ -126,6 +127,12 @@ class GeometryTests(TestCase):
         self.assertEqual(nearest_within(times, 290, max_dt_us=100), 1)
         self.assertIsNone(nearest_within(times, 500, max_dt_us=100))
         self.assertIsNone(nearest_within([], 1, max_dt_us=100))
+        # Depth 140 and 160 both pick camera 100 (Δ 40, 60) → 140 wins; 160
+        # is unused rather than reused. Depth 330 → camera 300. 900 is too far.
+        self.assertEqual(
+            assign_depth([100, 300, 500], [140, 160, 330, 900], max_dt_us=100),
+            {0: 0, 1: 2},
+        )
 
     def test_gravity_alignment_maps_down_to_minus_y(self) -> None:
         with TemporaryDirectory() as tmp:

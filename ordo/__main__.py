@@ -44,6 +44,9 @@ def main() -> int:
     lamar.add_argument("--output", required=True, type=Path)
     lamar.add_argument("--camera", default=None)
     lamar.add_argument("--stride", type=int, default=ConvertOptions().stride)
+    lamar.add_argument(
+        "--max-depth-dt-ms", type=float, default=ConvertOptions().max_depth_dt_ms
+    )
     args = parser.parse_args()
     if args.command == "convert-lamar":
         camera: object = args.camera
@@ -54,6 +57,7 @@ def main() -> int:
                 options=ConvertOptions(
                     camera=camera if isinstance(camera, str) else None,
                     stride=int(args.stride),
+                    max_depth_dt_ms=float(args.max_depth_dt_ms),
                 ),
             )
         except (LamarError, OSError) as exc:

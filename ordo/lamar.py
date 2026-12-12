@@ -351,6 +351,30 @@ def nearest_within(
     return best if abs(sorted_timestamps[best] - query) <= max_dt_us else None
 
 
+def assign_depth(
+    camera_times: Sequence[TimestampUs],
+    depth_times: Sequence[TimestampUs],
+    *,
+    max_dt_us: int,
+) -> dict[int, int]:
+    """Map camera index → depth index; each depth frame is used at most once.
+
+    Both sequences must be sorted. Each depth frame goes to its nearest camera
+    time within `max_dt_us`; when two depth frames pick one camera frame, the
+    closer one wins (ties: earlier depth). One depth frame never feeds two
+    output frames, so fused view support is not inflated by reuse.
+    """
+    best: dict[int, tuple[int, int]] = {}
+    for depth_index, stamp in enumerate(depth_times):
+        camera_index = nearest_within(camera_times, stamp, max_dt_us=max_dt_us)
+        if camera_index is None:
+            continue
+        candidate = (abs(camera_times[camera_index] - stamp), depth_index)
+        if camera_index not in best or candidate < best[camera_index]:
+            best[camera_index] = candidate
+    return {camera: depth for camera, (_, depth) in best.items()}
+
+
 def reproject_range_to_camera(
     range_mm: NDArray[np.uint16],
     lut_xy: NDArray[np.float64],
@@ -407,7 +431,7 @@ class ConvertOptions:
 
     camera: SensorId | None = None
     stride: int = 1
-    max_depth_dt_ms: float = 20.0
+    max_depth_dt_ms: float = 50.0
     depth_scale: int = 2
     gravity_align: bool = True
     fps: float = 30.0
@@ -421,8 +445,8 @@ def convert_session(
     Output frame k is the k-th kept camera image (frame ID = k, six digits)
     and video sample k. A frame whose image timestamp has no trajectory row
     is left out of odometry.csv and gets no depth; frames.csv says why.
-    Depth is written only when a depth frame lies within `max_depth_dt_ms`
-    and both timestamps are posed. Requires ffmpeg on PATH. Returns the
+    Depth is written only for frames `assign_depth` pairs with a posed depth
+    frame within `max_depth_dt_ms` (one output frame per depth frame). Requires ffmpeg on PATH. Returns the
     provenance record. Raises LamarError for invalid input; `output` must not
     already contain odometry.csv.
     """
@@ -440,7 +464,12 @@ def convert_session(
     world_fix = alignment[0] if alignment else RigidTransform.of(np.eye(3), np.zeros(3))
     lut = _read_lut(session_dir / "depth_LUT.npy") if session.depths else None
     has_depth_extrinsic = _DEPTH_SENSOR in session.rig_from_sensor
-    depth_times = [d.timestamp_us for d in session.depths]
+    posed_depths = [
+        d for d in session.depths if d.timestamp_us in session.world_from_rig
+    ]
+    posed_kept = [
+        i for i, r in enumerate(kept) if r.timestamp_us in session.world_from_rig
+    ]
     depth_size = (
         camera.width // options.depth_scale,
         camera.height // options.depth_scale,
@@ -452,6 +481,12 @@ def convert_session(
         cy=camera.intrinsics.cy * depth_size[1] / camera.height,
     )
     max_dt_us = round(options.max_depth_dt_ms * 1000)
+    pairs = assign_depth(
+        [kept[i].timestamp_us for i in posed_kept],
+        [d.timestamp_us for d in posed_depths],
+        max_dt_us=max_dt_us,
+    )
+    depth_for_frame = {posed_kept[c]: posed_depths[d] for c, d in pairs.items()}
 
     output.mkdir(parents=True, exist_ok=True)
     (output / "depth").mkdir(exist_ok=True)
@@ -485,9 +520,7 @@ def convert_session(
                 session,
                 frame_id=frame_id,
                 camera_pose=camera_pose,
-                camera_time_us=record.timestamp_us,
-                depth_times=depth_times,
-                max_dt_us=max_dt_us,
+                depth_record=depth_for_frame.get(index),
                 lut=lut if has_depth_extrinsic else None,
                 intrinsics=depth_k,
                 raster_size=depth_size,
@@ -584,6 +617,7 @@ def convert_session(
         "counts": {
             **counts,
             "depth_frames_in_session": len(session.depths),
+            "depth_frames_posed": len(posed_depths),
             "depth_skipped": depth_skips,
             "imu_rows": imu_rows,
             "trajectory_rows": len(session.world_from_rig),
@@ -608,9 +642,7 @@ def _write_depth(
     *,
     frame_id: str,
     camera_pose: RigidTransform,
-    camera_time_us: TimestampUs,
-    depth_times: Sequence[TimestampUs],
-    max_dt_us: int,
+    depth_record: SensorRecord | None,
     lut: NDArray[np.float64] | None,
     intrinsics: CameraIntrinsics,
     raster_size: tuple[int, int],
@@ -618,10 +650,9 @@ def _write_depth(
 ) -> str:
     if lut is None:
         return "no depth: session has no depth stream, LUT or depth extrinsic"
-    nearest = nearest_within(depth_times, camera_time_us, max_dt_us=max_dt_us)
-    if nearest is None:
-        return f"no depth: none within {max_dt_us} us"
-    record = session.depths[nearest]
+    if depth_record is None:
+        return "no depth: no posed depth frame assigned (see assign_depth)"
+    record = depth_record
     depth_pose = sensor_to_world(session, _DEPTH_SENSOR, record.timestamp_us)
     if depth_pose is None:
         return "no depth: depth timestamp has no trajectory row"
