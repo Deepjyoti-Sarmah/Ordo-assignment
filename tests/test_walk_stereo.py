@@ -83,3 +83,35 @@ class FisheyeStereoTests(TestCase):
             exclude=np.ones((HEIGHT, WIDTH), np.bool_),
         )
         self.assertEqual(len(points.xyz), 0)
+
+    def test_toed_rig_keeps_a_usable_rectified_focal_and_depth(self) -> None:
+        # A rig with ~7 degrees of relative rotation (as measured on the RS
+        # rig) made OpenCV's own rectified focal collapse to ~1e-3 px.
+        params = np.array([110.0, 110.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0])
+        intrinsics = FisheyeIntrinsics.from_colmap(params, (WIDTH, HEIGHT))
+        angle = np.radians(7.0)
+        right_from_left = np.eye(4)
+        right_from_left[:3, :3] = [
+            [np.cos(angle), 0, np.sin(angle)],
+            [0, 1, 0],
+            [-np.sin(angle), 0, np.cos(angle)],
+        ]
+        right_from_left[:3, 3] = right_from_left[:3, :3] @ [-BASELINE, 0.0, 0.0]
+        rig = rectify_fisheye_rig(
+            intrinsics,
+            intrinsics,
+            right_from_left=right_from_left,
+            output_size=(WIDTH, HEIGHT),
+        )
+        self.assertAlmostEqual(rig.focal_px, 110.0)
+        left_rect, right_rect = rectify_pair(
+            _render(intrinsics, np.eye(4)), _render(intrinsics, right_from_left), rig
+        )
+        points = stereo_depth_points(
+            left_rect, right_rect, rig, min_disparity_px=2.0, num_disparities=48
+        )
+        self.assertGreater(len(points.xyz), 1000)
+        # Back-projected points lie on the plane z = PLANE_Z in the left frame.
+        self.assertAlmostEqual(
+            float(np.median(points.xyz[:, 2])), PLANE_Z, delta=0.05 * PLANE_Z
+        )

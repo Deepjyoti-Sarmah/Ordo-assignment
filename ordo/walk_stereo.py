@@ -69,7 +69,7 @@ def rectify_fisheye_rig(
     """
     rotation = right_from_left[:3, :3]
     translation = right_from_left[:3, 3]
-    r1, r2, p1, p2, _ = cv2.fisheye.stereoRectify(
+    r1, r2, _, _, _ = cv2.fisheye.stereoRectify(
         left.k,
         left.d,
         right.k,
@@ -82,11 +82,20 @@ def rectify_fisheye_rig(
         balance=0.0,
         fov_scale=fov_scale,
     )
+    # Only the rectifying rotations are taken from OpenCV. Its fitted new
+    # camera matrix collapses (focal ~1e-3 px) when the rig has several degrees
+    # of relative rotation, as the RS rig does, so both rectified views use
+    # the left focal / fov_scale at the raster centre instead.
+    focal = float(left.k[0, 0]) / fov_scale
+    centre = ((output_size[0] - 1) / 2, (output_size[1] - 1) / 2)
+    projection = np.array(
+        [[focal, 0.0, centre[0]], [0.0, focal, centre[1]], [0.0, 0.0, 1.0]]
+    )
     left_maps = cv2.fisheye.initUndistortRectifyMap(
-        left.k, left.d, r1, p1, output_size, cv2.CV_16SC2
+        left.k, left.d, r1, projection, output_size, cv2.CV_16SC2
     )
     right_maps = cv2.fisheye.initUndistortRectifyMap(
-        right.k, right.d, r2, p2, output_size, cv2.CV_16SC2
+        right.k, right.d, r2, projection, output_size, cv2.CV_16SC2
     )
     return Rectification(
         size=output_size,
@@ -99,8 +108,8 @@ def rectify_fisheye_rig(
             np.asarray(right_maps[1], np.uint16),
         ),
         left_rect_from_left=np.asarray(r1, dtype=np.float64),
-        focal_px=float(p1[0, 0]),
-        principal_px=(float(p1[0, 2]), float(p1[1, 2])),
+        focal_px=focal,
+        principal_px=centre,
         baseline=float(np.linalg.norm(translation)),
     )
 
