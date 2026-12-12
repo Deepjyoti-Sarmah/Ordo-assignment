@@ -33,6 +33,8 @@ Show: the distance table in `docs/validation/bonn-distances.md`.
 
 > "I couldn't tape-measure Ordo's store, so I measured against a laser scan of a public dataset. One walk passes with 1.7 cm median error; the other fails at 3.1. I picked walls, corners and desk tops from the laser first, then measured the maps: wall to wall over 5.3 m is 2 cm short, corner to corner 7.6 cm short, and the shorter distances are within 1 to 4 cm. My first corner fit said 14 cm, so corners are only good to about 6 cm."
 
+> "For drift I tracked the same Bonn walk from video and depth alone and compared with motion capture. Where the camera really comes back within 30 cm of its start, the estimate is 1.5 m off: open-loop odometry accumulates every small error. That is why the device needs an IMU and the cloud needs loop closure."
+
 ## 2:30–3:20 · Objects (Part E)
 
 Show: the viewer with the global-shutter cloud, its `inventory.json` and its `frames/`. Click a shelf section and the shopping basket so their blurred evidence frames appear.
