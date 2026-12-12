@@ -6,6 +6,7 @@ dependencies = [
     "numpy>=2.4,<3",
     "opencv-python-headless>=4.12,<5",
     "pillow>=12,<13",
+    "pycolmap==4.2.1",
     "scipy>=1.16,<2",
 ]
 
@@ -52,6 +53,8 @@ include = [
     "tests/test_lamar.py",
     "tests/test_walk_objects.py",
     "tests/test_map_redaction.py",
+    "tests/test_walk_*.py",
+    "tests/test_sfm_outputs.py",
     "pyproject.toml",
 ]
 
@@ -72,6 +75,8 @@ include = [
     "tests/test_lamar.py",
     "tests/test_walk_objects.py",
     "tests/test_map_redaction.py",
+    "tests/test_walk_*.py",
+    "tests/test_sfm_outputs.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

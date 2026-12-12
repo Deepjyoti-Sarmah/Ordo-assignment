@@ -25,6 +25,7 @@ from ordo.vocabulary import VOCABULARIES
 if TYPE_CHECKING:
     from ordo.inventory import RgbSample
 from ordo.video import VideoError
+from ordo.walk_cli import SFM_DESCRIPTION, SFM_HELP, add_sfm_arguments, run_sfm_command
 from ordo.walk_outputs import WalkOutputError
 
 MODELS = Path(".cache/models")
@@ -181,7 +182,12 @@ def main() -> int:
     lamar.add_argument(
         "--max-depth-dt-ms", type=float, default=ConvertOptions().max_depth_dt_ms
     )
+    add_sfm_arguments(
+        commands.add_parser("sfm", help=SFM_HELP, description=SFM_DESCRIPTION)
+    )
     args = parser.parse_args()
+    if args.command == "sfm":
+        return run_sfm_command(args)
     if args.command == "depth":
         return _run_depth(args)
     if args.command == "convert-multiscan":
