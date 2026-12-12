@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordo.example/schema/scene-v1.schema.json",
+  "title": "Ordo local scene manifest v1. Frame IDs are mathematical integers in [0, 9007199254740991]; decimal/exponent spellings are allowed only when exactly integral. Implementations must decode decimal tokens without binary-float rounding.",
+  "type": "object",
+  "required": ["version", "title", "up_axis"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "title": {"type": "string"},
+    "up_axis": {"enum": ["y", "z"]},
+    "path_m": {"type": "array", "items": {"$ref": "#/$defs/vector3"}},
+    "objects": {"type": "array", "items": {"$ref": "#/$defs/object"}},
+    "units": {"type": "string"},
+    "capture": {"type": "object"},
+    "poses": {"type": "object"},
+    "intrinsics": {"type": "object"},
+    "checks": {"type": "object"},
+    "unavailable": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "vector3": {"type": "array", "prefixItems": [{"type":"number"},{"type":"number"},{"type":"number"}], "minItems": 3, "maxItems": 3},
+    "evidence": {"type":"object", "required":["frame_id"], "properties":{"frame_id":{"type":"integer","minimum":0,"maximum":9007199254740991},"caption":{"type":"string"},"image":{"type":"string"}}, "additionalProperties":true},
+    "object": {"type":"object", "required":["id","label","position_m","evidence"], "properties":{"id":{"type":"string"},"label":{"type":"string"},"position_m":{"$ref":"#/$defs/vector3"},"evidence":{"type":"array","items":{"$ref":"#/$defs/evidence"}}}, "additionalProperties":true}
+  },
+  "additionalProperties": true
+}
