@@ -67,6 +67,9 @@ class Registration:
     coarse_score: float
     folds: tuple[HeldOutFold, ...]
     uncertainty_cm: float
+    # Common-frame mode only: how far (max over the overlap box) the ICP
+    # refinement wanted to move walk 2. It is reported, never applied.
+    rejected_icp_update_cm: float | None = None
 
 
 def estimate_up(points_m: Points, camera_positions_m: Points) -> NDArray[np.float64]:
@@ -138,6 +141,11 @@ def register_clouds(
     joint SfM) the coarse search is skipped: ICP starts at identity with the
     fine gates only, and the held-out folds refit from identity too, so the
     validation still measures how well the shared frame actually agrees.
+    In that mode the transform is kept at identity: ICP runs only as a
+    diagnostic and its would-be update is reported as
+    ``rejected_icp_update_cm``. Both folds then score identity residuals on
+    their parity (nothing is fitted, so all structure is held out) and the
+    uncertainty is their max RMS.
     Raises ValueError if either cloud has too few points to register.
     """
     level_source, level_target = _levelling(source_up), _levelling(target_up)
@@ -171,22 +179,32 @@ def register_clouds(
             best = (fitness, yaw_deg, refined, score, yaw_deg)
     assert best is not None
     fitness, _, transform, coarse_score, coarse_yaw = best
+    rejected: float | None = None
+    if common_frame:
+        start = candidates[0][2]
+        rejected = _box_disagreement_cm(source, full=start, other=transform)
+        transform = start
+        fitness, _ = _fitness(source, target_tree, transform)
     _, rmse = _fitness(source, target_tree, transform)
     plane_rmse = _point_to_plane_rms(
         apply(transform, source), target_tree, target_normals, gate_m=_FITNESS_GATE_M
     )
-    folds = tuple(
-        _held_out_fold(
-            source,
-            target,
-            full=transform,
-            initial=candidates[0][2]
-            if common_frame
-            else _yaw_translation(coarse_yaw, transform[:3, 3]),
-            fit_parity=parity,
-            schedule=schedule,
+    folds = (
+        tuple(_identity_fold(source, target, transform, parity=k) for k in (0, 1))
+        if common_frame
+        else tuple(
+            _held_out_fold(
+                source,
+                target,
+                full=transform,
+                initial=candidates[0][2]
+                if common_frame
+                else _yaw_translation(coarse_yaw, transform[:3, 3]),
+                fit_parity=parity,
+                schedule=schedule,
+            )
+            for parity in (0, 1)
         )
-        for parity in (0, 1)
     )
     scored = [fold for fold in folds if fold.held_out_points > 0]
     uncertainty = (
@@ -208,6 +226,7 @@ def register_clouds(
         coarse_score=coarse_score,
         folds=folds,
         uncertainty_cm=uncertainty,
+        rejected_icp_update_cm=rejected,
     )
 
 
@@ -428,6 +447,64 @@ def _point_to_plane(
     valid = np.isfinite(distance)
     target = np.asarray(tree.data, dtype=np.float64)[index[valid]]
     return np.abs(np.einsum("ij,ij->i", moved[valid] - target, normals[index[valid]]))
+
+
+def _box_disagreement_cm(source: Points, *, full: Transform, other: Transform) -> float:
+    """Max displacement between two source-to-target maps over the overlap box."""
+    aligned = apply(full, source)
+    low, high = aligned.min(axis=0), aligned.max(axis=0)
+    corners = np.array(
+        [
+            [x, y, z]
+            for x in (low[0], high[0])
+            for y in (low[1], high[1])
+            for z in (low[2], high[2])
+        ]
+    )
+    corners_source = apply(np.linalg.inv(full), corners)
+    return (
+        float(np.linalg.norm(apply(other, corners_source) - corners, axis=1).max())
+        * 100
+    )
+
+
+def _identity_fold(
+    source: Points, target: Points, transform: Transform, *, parity: int
+) -> HeldOutFold:
+    """Point-to-plane residuals of an unfitted transform on one tile parity."""
+    moved = apply(transform, source)
+    held_source = moved[_parity(moved) == parity]
+    held_target = target[_parity(target) == parity]
+    if min(len(held_source), len(held_target)) < 50:
+        return HeldOutFold(
+            fit_parity=parity,
+            held_out_points=0,
+            median_cm=math.inf,
+            rms_cm=math.inf,
+            p90_cm=math.inf,
+            transform_disagreement_cm=math.inf,
+        )
+    tree = cKDTree(held_target)
+    residual = _point_to_plane(
+        held_source, tree, _normals(held_target, tree), gate_m=_HELD_OUT_GATE_M
+    )
+    if len(residual) == 0:
+        return HeldOutFold(
+            fit_parity=parity,
+            held_out_points=0,
+            median_cm=math.inf,
+            rms_cm=math.inf,
+            p90_cm=math.inf,
+            transform_disagreement_cm=math.inf,
+        )
+    return HeldOutFold(
+        fit_parity=parity,
+        held_out_points=len(residual),
+        median_cm=float(np.median(residual)) * 100,
+        rms_cm=float(np.sqrt(np.mean(residual**2))) * 100,
+        p90_cm=float(np.percentile(residual, 90)) * 100,
+        transform_disagreement_cm=0.0,
+    )
 
 
 def _parity(points: Points) -> NDArray[np.int64]:

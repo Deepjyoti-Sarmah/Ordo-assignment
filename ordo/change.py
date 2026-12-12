@@ -18,6 +18,7 @@ from scipy.ndimage import label
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
+from ordo.capture import CaptureError, index_capture, read_observation
 from ordo.registration import (
     Registration,
     apply,
@@ -26,7 +27,7 @@ from ordo.registration import (
     register_clouds,
     voxel_downsample,
 )
-from ordo.visibility import VisibilityModel
+from ordo.visibility import DepthSource, VisibilityModel
 from ordo.walk_outputs import (
     ADAPTER_ASSUMPTIONS,
     CameraFrame,
@@ -66,12 +67,17 @@ class ChangeThresholds:
     # Geometry diff.
     voxel_m: float = 0.10
     min_cluster_voxels: int = 8
-    # Largest cluster found on a static negative control (the public Stray
-    # Scanner sample split into two overlapping ranges, scripts/
-    # change_selftest.py), recorded before any real revisit was evaluated.
-    # Clusters at or below it are not distinguishable from reconstruction
-    # disagreement between walks and are flagged, not dropped.
-    negative_control_max_voxels: int = 44
+    # Points this close to a walk's own fitted floor are floor, not objects.
+    floor_band_m: float = 0.06
+    # Up to this height, bare floor seen beneath a voxel proves it empty.
+    floor_object_height_m: float = 0.5
+    # Largest non-transient cluster on a static negative control (the public
+    # Stray Scanner sample split into two overlapping ranges with per-frame
+    # depth, scripts/change_selftest.py). Re-frozen at 57 (was 44 with the
+    # previous method) after the floor-aware diff change and BEFORE the Bonn
+    # revisit was re-evaluated. Clusters at or below it are not
+    # distinguishable from reconstruction disagreement; flagged, not dropped.
+    negative_control_max_voxels: int = 57
 
 
 THRESHOLDS = ChangeThresholds()
@@ -80,10 +86,13 @@ _PERSON_CLASSES = frozenset({"person", "people", "pedestrian", "human"})
 _NOMINAL_CAMERA_HEIGHT_M = 1.4
 
 _GEOMETRY_METHOD = (
-    "Voxels occupied in one aligned walk with no point of the other walk within "
-    "1.5 voxels, kept only where the other walk saw through that voxel in >= "
-    "min_free_frames frames (mutually observed space), grouped by "
-    "26-connectivity."
+    "Non-floor voxels (beyond floor_band_m of each walk's own fitted floor) "
+    "occupied in one aligned walk with no non-floor point of the other walk "
+    "within 1.5 voxels, kept only where the other walk saw through that voxel "
+    "in >= min_free_frames frames or, up to floor_object_height_m, saw bare "
+    "floor directly beneath it; grouped by 26-connectivity. With per-frame "
+    "depth, voxels whose last state in their own walk is free are split out "
+    "as transient."
 )
 
 
@@ -115,6 +124,8 @@ def detect_changes(
     output: Path,
     common_frame: bool = False,
     scale_unknown: bool = False,
+    capture1: Path | None = None,
+    capture2: Path | None = None,
 ) -> dict[str, object]:
     """Write ``change_report.json`` and ``change_report.md``; return the report.
 
@@ -124,6 +135,8 @@ def detect_changes(
     by one nominal metres-per-unit factor from a chest-height camera prior
     so the frozen metric thresholds apply, and every length is also
     reported in map units. Nominal metres are not measurements.
+    ``capture1``/``capture2``: the walks' capture dirs; their per-frame depth
+    replaces the fused-cloud visibility proxy (metric maps only).
 
     Raises WalkOutputError for unreadable inputs, ChangeInputError when the
     clouds cannot be registered at all, and OSError for output failures. A
@@ -132,6 +145,8 @@ def detect_changes(
     geometry-level change is evaluated and ``objects`` is empty.
     """
     t = THRESHOLDS
+    if scale_unknown and (capture1 is not None or capture2 is not None):
+        raise ChangeInputError("per-frame depth is metric; not usable with SfM units")
     map1, map2 = read_walk_map(walk1), read_walk_map(walk2)
     inventory1 = read_inventory(objects1) if objects1 is not None else ()
     inventory2 = read_inventory(objects2) if objects2 is not None else ()
@@ -168,8 +183,18 @@ def detect_changes(
         for i in persons2
     ]
     cloud2_in_1 = apply(transform, map2.points_m)
-    vis1 = VisibilityModel(map1.frames, map1.points_m, max_range_m=t.max_view_range_m)
-    vis2 = VisibilityModel(map2.frames, map2.points_m, max_range_m=t.max_view_range_m)
+    vis1 = VisibilityModel(
+        map1.frames,
+        map1.points_m,
+        max_range_m=t.max_view_range_m,
+        depth_of=_depth_source(capture1),
+    )
+    vis2 = VisibilityModel(
+        map2.frames,
+        map2.points_m,
+        max_range_m=t.max_view_range_m,
+        depth_of=_depth_source(capture2),
+    )
 
     changes = _object_changes(
         inventory1,
@@ -187,13 +212,16 @@ def detect_changes(
         map1.points_m,
         cloud2_in_1,
         inverse=inverse,
+        up1=up1,
+        up2_in_1=transform[:3, :3] @ up2,
         vis1=vis1,
         vis2=vis2,
     )
     for cluster in clusters:
-        cluster["transient"] = _transient_reason(
-            cluster, up=up1, person_spheres=person_spheres
-        )
+        if cluster.get("transient") is None:
+            cluster["transient"] = _transient_reason(
+                cluster, up=up1, person_spheres=person_spheres
+            )
     summary: dict[str, int] = {}
     for change in changes:
         summary[change.status] = summary.get(change.status, 0) + 1
@@ -285,6 +313,23 @@ def detect_changes(
     )
     _write_report(output, report, markdown=markdown)
     return report
+
+
+def _depth_source(capture: Path | None) -> DepthSource | None:
+    """Per-frame metric depth from a capture dir, or None for the proxy."""
+    if capture is None:
+        return None
+    try:
+        index = index_capture(capture)
+    except CaptureError as exc:
+        raise ChangeInputError(str(exc)) from exc
+
+    def depth_of(frame_id: str) -> NDArray[np.float64] | None:
+        if frame_id not in index.depth_paths or frame_id not in index.track.poses:
+            return None
+        return read_observation(index, frame_id).depth_m
+
+    return depth_of
 
 
 def _nominal_metres_per_unit(walk: WalkMap) -> float:
@@ -394,6 +439,11 @@ def _registration_record(
             "folds": [asdict(fold) for fold in registration.folds],
         },
         "uncertainty_cm": round(registration.uncertainty_cm, 2),
+        "rejected_icp_update_cm": None
+        if registration.rejected_icp_update_cm is None
+        else round(registration.rejected_icp_update_cm, 2),
+        "common_frame_suspicious": registration.rejected_icp_update_cm is not None
+        and registration.rejected_icp_update_cm > registration.uncertainty_cm,
         "uncertainty_definition": (
             "max held-out RMS + max fold-vs-full transform disagreement over "
             "the overlap bounding box; conservative, not calibrated"
@@ -575,17 +625,45 @@ def _instance_record(
     return record
 
 
+def _floor_height(points: NDArray[np.float64], up: NDArray[np.float64]) -> float:
+    """Height along ``up`` of the densest 1 cm layer in the lowest 0.5 m."""
+    heights = points @ up
+    low = float(np.percentile(heights, 0.5))
+    counts, edges = np.histogram(heights, bins=np.arange(low, low + 0.5, 0.01))
+    peak = int(np.argmax(counts))
+    centre = (edges[peak] + edges[peak + 1]) / 2
+    near = heights[np.abs(heights - centre) <= 0.03]
+    return float(np.median(near)) if len(near) else centre
+
+
 def _geometry_changes(
     cloud1: NDArray[np.float64],
     cloud2_in_1: NDArray[np.float64],
     *,
     inverse: NDArray[np.float64],
+    up1: NDArray[np.float64],
+    up2_in_1: NDArray[np.float64],
     vis1: VisibilityModel,
     vis2: VisibilityModel,
 ) -> list[dict[str, object]]:
+    """Voxel change between aligned walks, in walk 1's frame.
+
+    Floor points (within ``floor_band_m`` of each walk's own fitted floor) are
+    left out of the comparison, so an object standing on the floor is not
+    absorbed by the other walk's floor. A candidate voxel counts as changed
+    if the other walk saw through it, or, within ``floor_object_height_m`` of
+    the floor, if the other walk saw bare floor directly beneath it. With
+    per-frame depth for the voxel's own walk, a voxel whose last observed
+    state in that walk is free (a person who walked off) is split out as
+    transient.
+    """
     t = THRESHOLDS
-    voxels1 = voxel_downsample(cloud1, voxel_m=t.voxel_m)
-    voxels2 = voxel_downsample(cloud2_in_1, voxel_m=t.voxel_m)
+    floor1 = _floor_height(cloud1, up1)
+    floor2 = _floor_height(cloud2_in_1, up2_in_1)
+    is_floor1 = np.abs(cloud1 @ up1 - floor1) <= t.floor_band_m
+    is_floor2 = np.abs(cloud2_in_1 @ up2_in_1 - floor2) <= t.floor_band_m
+    voxels1 = voxel_downsample(cloud1[~is_floor1], voxel_m=t.voxel_m)
+    voxels2 = voxel_downsample(cloud2_in_1[~is_floor2], voxel_m=t.voxel_m)
     if len(voxels1) == 0 or len(voxels2) == 0:
         return []
     radius = 1.5 * t.voxel_m
@@ -598,13 +676,74 @@ def _geometry_changes(
     # Tolerance of 2 voxels so the surface itself is not counted as free.
     free2, occupied2 = vis2.counts(apply(inverse, only1), tolerance_m=2 * t.voxel_m)
     free1, occupied1 = vis1.counts(only2, tolerance_m=2 * t.voxel_m)
-    disappeared = only1[(free2 >= t.min_free_frames) & (free2 > occupied2)]
-    appeared = only2[(free1 >= t.min_free_frames) & (free1 > occupied1)]
-    clusters = _clusters(disappeared, "disappeared_since_walk1") + _clusters(
-        appeared, "appeared_in_walk2"
+    seen_through2 = (free2 >= t.min_free_frames) & (free2 > occupied2)
+    seen_through1 = (free1 >= t.min_free_frames) & (free1 > occupied1)
+    bare2 = _bare_floor_beneath(
+        only1,
+        floor_points=cloud2_in_1[is_floor2],
+        up=up1,
+        floor=floor1,
+        other_floor=float(np.median(cloud2_in_1[is_floor2] @ up1))
+        if is_floor2.any()
+        else floor1,
     )
+    bare1 = _bare_floor_beneath(
+        only2,
+        floor_points=cloud1[is_floor1],
+        up=up2_in_1,
+        floor=floor2,
+        other_floor=float(np.median(cloud1[is_floor1] @ up2_in_1))
+        if is_floor1.any()
+        else floor2,
+    )
+    disappeared = only1[seen_through2 | bare2]
+    appeared = only2[seen_through1 | bare1]
+    clusters: list[dict[str, object]] = []
+    for points, own, to_own, kind in (
+        (disappeared, vis1, np.eye(4), "disappeared_since_walk1"),
+        (appeared, vis2, inverse, "appeared_in_walk2"),
+    ):
+        if own.per_frame_depth and len(points):
+            last = own.final_state(apply(to_own, points), tolerance_m=t.voxel_m)
+            ended_free = last == 0
+            clusters += _clusters(points[~ended_free], kind)
+            for cluster in _clusters(points[ended_free], kind):
+                cluster["transient"] = (
+                    "last seen free in its own walk (moved away during the walk)"
+                )
+                clusters.append(cluster)
+        else:
+            clusters += _clusters(points, kind)
     clusters.sort(key=lambda c: -int(str(c["voxels"])))
     return clusters
+
+
+def _bare_floor_beneath(
+    voxels: NDArray[np.float64],
+    *,
+    floor_points: NDArray[np.float64],
+    up: NDArray[np.float64],
+    floor: float,
+    other_floor: float,
+) -> NDArray[np.bool_]:
+    """Low voxels whose footprint the other walk saw as bare floor.
+
+    Height is measured from the voxel's own walk's floor; the footprint is
+    dropped onto the other walk's floor, since the two fitted floors can sit
+    centimetres apart after alignment.
+    """
+    t = THRESHOLDS
+    height = voxels @ up - floor
+    low = (height > t.floor_band_m) & (height <= t.floor_object_height_m)
+    result = np.zeros(len(voxels), dtype=bool)
+    if not low.any() or len(floor_points) == 0:
+        return result
+    footprint = voxels[low] - np.outer(voxels[low] @ up - other_floor, up)
+    distance, _ = nearest(
+        cKDTree(floor_points), footprint, max_distance_m=t.voxel_m / 2
+    )
+    result[np.flatnonzero(low)] = np.isfinite(distance)
+    return result
 
 
 def _clusters(points: NDArray[np.float64], kind: str) -> list[dict[str, object]]:
@@ -691,6 +830,9 @@ def _markdown(
         f"- Registration uncertainty: **{_fmt(registration.uncertainty_cm)} cm** "
         f"= {record['uncertainty_map_units']} map units "
         f"({record['uncertainty_definition']})",
+        f"- Common frame: ICP update rejected (kept identity): "
+        f"{record['rejected_icp_update_cm']} cm; suspicious (update > "
+        f"uncertainty): {record['common_frame_suspicious']}",
         "",
         "| held-out fold | points | median cm | RMS cm | p90 cm | "
         "transform disagreement cm |",

@@ -1,7 +1,9 @@
-"""What a walk's cameras could see, from its trajectory and its own cloud.
+"""What a walk's cameras could see, from its trajectory and depth.
 
-A walk's aggregated cloud stands in for per-frame depth: it is splatted into
-a low-resolution depth buffer for each sampled camera. A query point is
+Each sampled camera gets a low-resolution depth buffer. With the capture's
+per-frame depth rasters available, the buffer is that frame's own depth
+(min-pooled). Otherwise the walk's aggregated cloud stands in: it is splatted
+into the buffer, which over-occludes and cannot see moving people. A query point is
 ``free`` in a frame when the buffer holds a surface clearly *behind* it (the
 camera saw through that spot), ``occupied`` when a surface lies at its depth,
 and ``occluded`` when something nearer hides it. Empty buffer pixels are
@@ -9,6 +11,7 @@ unknown, never free. Because the aggregate also contains surfaces seen only
 from other frames, this proxy over-occludes; it errs toward "not observed".
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,10 +36,16 @@ class Visibility:
     occupied: tuple[tuple[FrameId, ...], ...]
 
 
+type DepthSource = Callable[[FrameId], NDArray[np.float64] | None]
+
+
 class VisibilityModel:
     """Depth buffers for up to 400 evenly sampled frames of one walk.
 
     Owns its buffers; query points must be in the same walk's world frame.
+    ``depth_of`` returns a frame's metric depth raster (0 = no return) sized
+    like its ``CameraFrame.camera``, or None when the frame has no depth;
+    without it the fused-cloud proxy is used. Frames stay in frame-ID order.
     """
 
     def __init__(
@@ -45,12 +54,59 @@ class VisibilityModel:
         cloud_m: NDArray[np.float64],
         *,
         max_range_m: float,
+        depth_of: DepthSource | None = None,
     ) -> None:
         step = max(1, -(-len(frames) // _MAX_FRAMES))
-        self._frames = frames[::step]
+        sampled = sorted(frames[::step], key=lambda frame: frame.frame_id)
         self._max_range_m = max_range_m
-        splat = voxel_downsample(cloud_m, voxel_m=_SPLAT_VOXEL_M)
-        self._buffers = [self._render(frame, splat) for frame in self._frames]
+        self.per_frame_depth = depth_of is not None
+        self._frames: list[CameraFrame] = []
+        self._buffers: list[NDArray[np.float64]] = []
+        if depth_of is None:
+            splat = voxel_downsample(cloud_m, voxel_m=_SPLAT_VOXEL_M)
+            for frame in sampled:
+                self._frames.append(frame)
+                self._buffers.append(self._render(frame, splat))
+            return
+        for frame in sampled:
+            depth_m = depth_of(frame.frame_id)
+            if depth_m is None:
+                continue
+            self._frames.append(frame)
+            self._buffers.append(self._pool(frame, depth_m))
+
+    def final_state(
+        self, points_m: NDArray[np.float64], *, tolerance_m: float
+    ) -> NDArray[np.int8]:
+        """Last observed state per point in frame order: 1 occupied, 0 free, -1 never.
+
+        A spot a person stood in and later left ends ``free``; a placed
+        object seen until the end of the walk ends ``occupied``.
+        """
+        state = np.full(len(points_m), -1, dtype=np.int8)
+        band = np.full(len(points_m), tolerance_m)
+        for frame, buffer in zip(self._frames, self._buffers, strict=True):
+            is_free, is_occupied = self._classify(frame, buffer, points_m, band)
+            state[is_free] = 0
+            state[is_occupied] = 1
+        return state
+
+    def _pool(
+        self, frame: CameraFrame, depth_m: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """Nearest valid return per buffer cell; cells with no return are unknown."""
+        if depth_m.shape != (frame.camera.height, frame.camera.width):
+            raise ValueError(
+                f"frame {frame.frame_id}: depth raster {depth_m.shape} does not match "
+                f"intrinsics {frame.camera.height}x{frame.camera.width}"
+            )
+        _, width, height = self._scale(frame)
+        block = max(1, frame.camera.width // width)
+        rows, cols = height * block, width * block
+        cropped = np.where(depth_m > 0, depth_m, np.inf)[:rows, :cols]
+        padded = np.full((rows, cols), np.inf)
+        padded[: cropped.shape[0], : cropped.shape[1]] = cropped
+        return padded.reshape(height, block, width, block).min(axis=(1, 3))
 
     def query(
         self, points_m: NDArray[np.float64], *, tolerance_m: NDArray[np.float64]
