@@ -16,7 +16,7 @@ Every number here was produced in this repository; methods and full tables are i
 
 **Video-estimated depth is too coarse.** Depth Anything V2, scale-fitted to the AR poses, is 38 cm (17%) off LiDAR at the median.
 
-**Accuracy against a laser scan.** With no tape access to Ordo's store, I used Bonn's Leica scan, with thresholds fixed before the run. The box walk scores 1.68 cm median and 5.66 cm p90, passing the 3 / 8 cm gates; the static walk scores 3.08 / 11.54 cm and fails. One 5.29 m corner-to-corner distance comes out 14.4 cm (2.7%) short, a cause I have not isolated. The brief asks for three distances; I could match only one pair of corners between map and scan, and none on Ordo's unscaled map. ([Bonn run](../validation/bonn-run.md))
+**Accuracy against a laser scan.** With no tape access to Ordo's store, I used Bonn's Leica scan, with thresholds fixed before the run. The box walk's cloud scores 1.68 cm median and 5.66 cm p90 against the laser, passing the 3 / 8 cm gates; the static walk scores 3.08 / 11.54 cm and fails. For distances I fixed plane and corner boxes from the laser alone, then measured the maps. Five distances are clean: wall to wall 5.29 m (−2.1 cm), corner to corner 5.29 m (−7.6 cm), left wall to cabinet 4.77 m (−3.7 cm), cabinet to right wall 0.52 m (−3.1 cm) and floor to desk top 0.74 m (−0.8 cm). The two over 5 m span both walks, which share the laser frame; no single map covers the room. Two more desk-top distances are flagged because the laser box held two surfaces. Refitting changed my earlier corner-to-corner figure from −14.4 to −7.6 cm, so corner placement is uncertain by about 6 cm. None is measured on Ordo's unscaled map. ([Bonn run](../validation/bonn-run.md), [distances](../validation/bonn-distances.md))
 
 **Drift.** A 121.6 m LaMAR walk ends 6.4 cm from its start, but nothing confirms the wearer returned to the same spot. The other session's tracking split into 74 pieces. The fix is loop closure within a walk and registering each walk to the site map.
 
@@ -55,4 +55,4 @@ About 7 M keyframes a week is roughly 40 GPU-hours of detection at 20 ms each. H
 
 ## Limitations
 
-Metric accuracy is verified only on public data, with one checked distance rather than three. Ordo's map has no scale yet, and change detection gave no usable result on it. Person blur in map clouds is opt-in (`--blur-people`). No blurred output, detection or change has had independent human review.
+Metric accuracy is verified only on public data, against a laser scan rather than a tape. Ordo's map has no scale yet, and change detection gave no usable result on it. Person blur in map clouds is opt-in (`--blur-people`). No blurred output, detection or change has had independent human review.

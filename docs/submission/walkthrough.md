@@ -29,9 +29,9 @@ Show: hardware point 3 in the write-up.
 
 ## 1:50–2:30 · Accuracy (Part C)
 
-Show: the Bonn laser numbers in the write-up.
+Show: the distance table in `docs/validation/bonn-distances.md`.
 
-> "I couldn't tape-measure Ordo's store, so I measured against a laser scan of a public dataset. One walk passes with 1.7 cm median error; the other fails at 3.1. Over a 5.3 m distance the map is 14 cm short, about 3% too small, and I haven't isolated why. The thresholds were set before the run."
+> "I couldn't tape-measure Ordo's store, so I measured against a laser scan of a public dataset. One walk passes with 1.7 cm median error; the other fails at 3.1. I picked walls, corners and desk tops from the laser first, then measured the maps: wall to wall over 5.3 m is 2 cm short, corner to corner 7.6 cm short, and the shorter distances are within 1 to 4 cm. My first corner fit said 14 cm, so corners are only good to about 6 cm."
 
 ## 2:30–3:20 · Objects (Part E)
 

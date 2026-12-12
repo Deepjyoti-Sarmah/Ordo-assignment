@@ -66,6 +66,8 @@ No single map contains two corners, so the point-to-point gate is **blocked**: t
 |---|---|---|---|---|
 | A (before) – B (after) | 5.291 m | 5.147 m | −14.4 cm | 14.4 cm (2.7%; the >5 m gate allows 1.5%) |
 
+**Correction (later run, [bonn-distances.md](bonn-distances.md)).** Refitting the same corner boxes with RANSAC plus a least-squares refit gives 5.209 m (−8.1 cm), and the new laser-frozen boxes give 5.215 m (−7.6 cm). The old trimmed fit reproduces 5.147 m exactly; the difference is corner A, on a thick, partly doubled wall in the before map. Treat corner placement as uncertain by about 6 cm. Wall-to-wall over the same span is −2.1 cm.
+
 Both side walls sit about 7 cm inside the laser walls, which is consistent with the map being about 3% too small at about 2.5 m range. Unapplied lens distortion, depth-sensor bias, or the unexplained `T_m` scale could each contribute. None of these was isolated. `scripts/measure_scale.py --metric` was not used, because it needs three held-out checks within one map and only this one cross-map distance exists.
 
 ## Gates not met and not verified
