@@ -53,19 +53,22 @@ def read_poses(path: Path) -> list[tuple[int, str, tuple[float, float, float]]]:
         except ValueError as error:
             raise ValueError(f"{path}:{index}: malformed pose values") from error
         name = fields[9]
-        norm = math.sqrt(qw*qw + qx*qx + qy*qy + qz*qz)
-        if image_id <= 0 or image_id in ids or name in names or not all(math.isfinite(v) for v in (qw,qx,qy,qz,tx,ty,tz)) or norm == 0:
+        norm = math.hypot(qw, qx, qy, qz)
+        if image_id <= 0 or image_id in ids or name in names or not all(math.isfinite(v) for v in (norm, tx, ty, tz)) or norm == 0:
             raise ValueError(f"{path}:{index}: invalid/duplicate image ID, name, or quaternion")
         ids.add(image_id); names.add(name)
         qw,qx,qy,qz = qw/norm,qx/norm,qy/norm,qz/norm
-        # C = -R^T t for COLMAP's world-to-camera pose.
-        cx = -((1-2*(qy*qy+qz*qz))*tx + 2*(qx*qy-qw*qz)*ty + 2*(qx*qz+qw*qy)*tz)
-        cy = -(2*(qx*qy+qw*qz)*tx + (1-2*(qx*qx+qz*qz))*ty + 2*(qy*qz-qw*qx)*tz)
-        cz = -(2*(qx*qz-qw*qy)*tx + 2*(qy*qz+qw*qx)*ty + (1-2*(qx*qx+qy*qy))*tz)
-        result.append((image_id, name, (cx,cy,cz)))
-        # Skip keypoint observation line; blank line is valid.
-        while index < len(lines) and lines[index].strip() and not lines[index].lstrip().startswith("#"):
-            index += 1
+        # Each component is a column of the world-to-camera rotation dotted with -t.
+        cx = -((1-2*(qy*qy+qz*qz))*tx + 2*(qx*qy+qw*qz)*ty + 2*(qx*qz-qw*qy)*tz)
+        cy = -(2*(qx*qy-qw*qz)*tx + (1-2*(qx*qx+qz*qz))*ty + 2*(qy*qz+qw*qx)*tz)
+        cz = -(2*(qx*qz+qw*qy)*tx + 2*(qy*qz-qw*qx)*ty + (1-2*(qx*qx+qy*qy))*tz)
+        if not all(math.isfinite(value) for value in (cx, cy, cz)):
+            raise ValueError(f"{path}:{index}: nonfinite camera centre")
+        result.append((image_id, name, (cx, cy, cz)))
+        # COLMAP writes exactly one observation row per pose, even with zero keypoints.
+        if index == len(lines) or lines[index].lstrip().startswith("#") or len(lines[index].split()) % 3:
+            raise ValueError(f"{path}:{index + 1}: expected COLMAP observation row after pose for {name}")
+        index += 1
     if not result:
         raise ValueError(f"{path}: no registered poses")
     return result

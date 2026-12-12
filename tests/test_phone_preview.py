@@ -17,7 +17,8 @@ class PhonePreviewTests(unittest.TestCase):
             (root / "model.txt").mkdir()
             # 90-degree Z rotation: camera centre = -R^T t; t=(1,0,0) -> (0,1,0).
             (root / "model.txt/images.txt").write_text(
-                "1 0.7071067811865476 0 0 0.7071067811865475 1 0 0 1 later.jpg\n\n"
+                "1 0.7071067811865476 0 0 0.7071067811865475 1 0 0 1 later.jpg\n"
+                "100.25 80 16 200.5 180 -1\n"
                 "2 1 0 0 0 0 2 0 1 first.jpg\n\n", encoding="utf-8")
             (root / "frames.json").write_text(json.dumps([
                 {"image":"later.jpg", "source_time_seconds":2},
@@ -32,7 +33,7 @@ class PhonePreviewTests(unittest.TestCase):
             rows = out.read_text().split("end_header\n")[1].splitlines()
             self.assertEqual(rows[0].split()[:3], ["-0", "-2", "-0"])
             self.assertAlmostEqual(float(rows[1].split()[0]), 0, places=6)
-            self.assertAlmostEqual(float(rows[1].split()[1]), -1, places=6)
+            self.assertAlmostEqual(float(rows[1].split()[1]), 1, places=6)
             self.assertIn("2/3", run.stdout)
             self.assertIn("unscaled arbitrary SfM units", run.stdout)
 
