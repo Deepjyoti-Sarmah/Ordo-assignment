@@ -14,8 +14,8 @@ from ordo.redaction import (
     blur_people,
     person_mask,
 )
+from ordo.sfm_outputs import OUTPUT_FILES, TrajectoryRow, write_map
 from ordo.walk_cli import parse_known_length, parse_walks
-from ordo.walk_outputs import OUTPUT_FILES, TrajectoryRow, write_map
 
 
 def _cloud() -> VoxelAccumulator:

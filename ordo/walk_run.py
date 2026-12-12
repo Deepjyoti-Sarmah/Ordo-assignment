@@ -28,6 +28,7 @@ from ordo.floor import fit_floor
 from ordo.fusion import VoxelAccumulator, VoxelCloud
 from ordo.ledger import JsonValue
 from ordo.redaction import PersonDetector, blur_people, person_mask
+from ordo.sfm_outputs import TrajectoryRow, cloud_from_points, units_suffix, write_map
 from ordo.topdown import plan_basis
 from ordo.walk_frames import Layout, ViewName, extract_walk_frames, views_for
 from ordo.walk_geometry import (
@@ -40,7 +41,6 @@ from ordo.walk_geometry import (
     scale_from_length,
     stereo_extrinsics,
 )
-from ordo.walk_outputs import TrajectoryRow, cloud_from_points, units_suffix, write_map
 from ordo.walk_sfm import (
     FisheyeCamera,
     MatchPlan,

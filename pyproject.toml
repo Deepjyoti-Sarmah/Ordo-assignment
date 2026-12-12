@@ -17,12 +17,12 @@ dev = [
 ]
 
 [tool.ruff]
-include = ["ordo/**/*.py", "tests/test_reconstruction.py", "tests/test_map.py", "tests/test_walk_*.py", "pyproject.toml"]
+include = ["ordo/**/*.py", "tests/test_reconstruction.py", "tests/test_map.py", "tests/test_walk_*.py", "tests/test_sfm_outputs.py", "pyproject.toml"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN"]
 
 [tool.pyright]
-include = ["ordo", "tests/test_reconstruction.py", "tests/test_map.py", "tests/test_walk_*.py"]
+include = ["ordo", "tests/test_reconstruction.py", "tests/test_map.py", "tests/test_walk_*.py", "tests/test_sfm_outputs.py"]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
