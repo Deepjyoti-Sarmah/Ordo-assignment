@@ -57,6 +57,9 @@ include = [
     "tests/test_sfm_outputs.py",
     "scripts/benchmark/bonn_distances.py",
     "tests/test_bonn_distances.py",
+    "dataset/scene.py",
+    "dataset/verify.py",
+    "dataset/test_scene.py",
     "pyproject.toml",
 ]
 
@@ -81,6 +84,9 @@ include = [
     "tests/test_sfm_outputs.py",
     "scripts/benchmark/bonn_distances.py",
     "tests/test_bonn_distances.py",
+    "dataset/scene.py",
+    "dataset/verify.py",
+    "dataset/test_scene.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
