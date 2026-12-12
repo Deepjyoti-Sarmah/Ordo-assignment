@@ -20,6 +20,7 @@ import json
 import os
 import platform
 import time
+import warnings
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -31,7 +32,6 @@ from PIL import Image, ImageFilter
 
 from ordo.capture import DepthObservation, FrameId, read_capture
 from ordo.objects import (
-    PAIRING_RULE,
     PERSON_LABEL,
     BoxXYXY,
     Detection,
@@ -43,7 +43,9 @@ from ordo.objects import (
     detect_in_source_frame,
     localize_detection,
     pair_depth_frame,
+    pairing_rule,
     rotate_box,
+    suppress_same_object_duplicates,
     suspected_duplicates,
     upright_quarter_turns,
 )
@@ -65,6 +67,7 @@ class InventorySettings:
     min_views: int = 2
     max_depth_m: float = 5.0
     min_points: int = 20
+    depth_offset: int = 0
     write_cloud: bool = True
 
 
@@ -126,8 +129,9 @@ def build_inventory(
     correlation: dict[int, list[float]] = {}
     rgb_size: tuple[int, int] | None = None
     detect_seconds = 0.0
+    suppressed = 0
     for frame in frames:
-        frame_id = pair_depth_frame(frame.decoded_index)
+        frame_id = pair_depth_frame(frame.decoded_index, offset=settings.depth_offset)
         observation = observations.get(frame_id)
         if observation is None:
             unpaired.append(frame.decoded_index)
@@ -155,9 +159,14 @@ def build_inventory(
             scale=scale,
             person_count=len(people),
         )
-        for detection in detections:
-            if detection.label == PERSON_LABEL or detection.score < settings.min_score:
-                continue
+        objects_here = [
+            d
+            for d in detections
+            if d.label != PERSON_LABEL and d.score >= settings.min_score
+        ]
+        unique = suppress_same_object_duplicates(objects_here)
+        suppressed += len(objects_here) - len(unique)
+        for detection in unique:
             detections_kept[detection.label] += 1
             located = localize_detection(
                 detection,
@@ -197,6 +206,14 @@ def build_inventory(
     ids = _instance_ids(supported)
     duplicates = suspected_duplicates(supported, within_m=2 * settings.merge_distance_m)
 
+    mean_correlation = {k: float(np.mean(v)) for k, v in sorted(correlation.items())}
+    best_offset = max(mean_correlation, key=lambda k: mean_correlation[k], default=None)
+    if best_offset is not None and best_offset != settings.depth_offset:
+        warnings.warn(
+            f"RGB/depth edge correlation peaks at depth offset {best_offset:+d}, "
+            f"not the configured {settings.depth_offset:+d}; check --depth-offset",
+            stacklevel=2,
+        )
     output.mkdir(parents=True, exist_ok=True)
     (output / "frames").mkdir()
     (output / "crops").mkdir()
@@ -233,19 +250,21 @@ def build_inventory(
         "objects": objects,
         "inventory": {
             "pairing": {
-                "rule": PAIRING_RULE,
+                "rule": pairing_rule(settings.depth_offset),
+                "depth_offset": settings.depth_offset,
                 "status": "assumed",
                 "evidence": {
                     "video_frame_count": video_frame_count,
                     "depth_frame_count": len(observations),
                     "unpaired_sampled_decoded_indices": unpaired,
                     "edge_correlation_by_depth_offset": {
-                        str(k): round(float(np.mean(v)), 4)
-                        for k, v in sorted(correlation.items())
+                        f"{k:+d}": round(v, 4) for k, v in mean_correlation.items()
                     },
+                    "best_edge_correlation_offset": best_offset,
                     "note": "Mean Pearson correlation of RGB and depth gradient "
-                    "magnitude for depth ID = decoded index + offset; a peak at 0 "
-                    "is consistent with, but does not prove, the assumed pairing.",
+                    "magnitude for depth ID = decoded index + offset. A peak at the "
+                    "configured offset is consistent with, but does not prove, "
+                    "the assumed pairing.",
                 },
             },
             "detector": {
@@ -311,7 +330,12 @@ def build_inventory(
         },
         "detections_above_min_score": dict(sorted(detections_kept.items())),
         "detections_without_depth_support": dict(sorted(rejected_no_depth.items())),
+        "same_frame_duplicates_suppressed": suppressed,
         "sightings_localized": len(sightings),
+        "pairing": {
+            "depth_offset": settings.depth_offset,
+            "best_edge_correlation_offset": best_offset,
+        },
         "instances": {
             "supported": len(supported),
             "unsupported_single_view": len(unsupported),
@@ -475,13 +499,13 @@ def _pairing_correlation(
     observations: Mapping[FrameId, DepthObservation],
     correlation: dict[int, list[float]],
 ) -> None:
-    """Accumulate RGB-vs-depth edge correlation for depth offsets -2..2."""
+    """Accumulate RGB-vs-depth edge correlation for depth ID = decoded index + k, k in -2..2."""
     gray = frame.image.astype(np.float64).mean(axis=2)
     for offset in range(-2, 3):
         index = frame.decoded_index + offset
         if index < 0:
             continue
-        observation = observations.get(pair_depth_frame(index))
+        observation = observations.get(pair_depth_frame(index, offset=0))
         if observation is None:
             continue
         depth = observation.depth_m

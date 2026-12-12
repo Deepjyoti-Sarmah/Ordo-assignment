@@ -28,19 +28,24 @@ type QuarterTurns = Literal[0, 1, 2, 3]
 
 PERSON_LABEL = "person"
 
-PAIRING_RULE = "decoded RGB frame index n pairs with depth/odometry frame ID n"
+
+def pairing_rule(offset: int) -> str:
+    return f"decoded RGB frame index n pairs with depth/odometry frame ID n{offset:+d}"
 
 
-def pair_depth_frame(decoded_index: int) -> FrameId:
+def pair_depth_frame(decoded_index: int, *, offset: int = 0) -> FrameId:
     """Return the depth/pose frame ID assumed to share an instant with an RGB frame.
 
     ASSUMED, NOT VERIFIED: the n-th decoded video frame (zero based) pairs
-    with six-digit frame ID n. Swap this function when a verified pairing rule
-    exists; every consumer goes through it.
+    with six-digit frame ID n + offset. A positive offset accounts for leading
+    packets the decoder drops (e.g. a negative-PTS preroll frame). Swap this
+    function when a verified pairing rule exists; every consumer goes through it.
     """
-    if decoded_index < 0:
-        raise ValueError(f"decoded frame index must be nonnegative: {decoded_index}")
-    return f"{decoded_index:06d}"
+    if decoded_index < 0 or decoded_index + offset < 0:
+        raise ValueError(
+            f"no frame ID for decoded index {decoded_index} with offset {offset}"
+        )
+    return f"{decoded_index + offset:06d}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,6 +79,44 @@ class Detector(Protocol):
     def detect(self, image_rgb: NDArray[np.uint8]) -> list[Detection]:
         """Detect on an upright (H, W, 3) uint8 RGB image; coordinates in that image."""
         ...
+
+
+def suppress_same_object_duplicates(
+    detections: Sequence[Detection], *, containment: float = 0.8
+) -> list[Detection]:
+    """Drop a same-label detection mostly contained in a higher-scoring one.
+
+    Detectors sometimes emit both an object and a box/mask spanning it plus a
+    neighbour. Containment is measured on masks (boxes if absent) relative to
+    the smaller region, so adjacent objects (books on a shelf) are kept.
+    """
+    kept: list[Detection] = []
+    for detection in sorted(detections, key=lambda d: d.score, reverse=True):
+        if not any(
+            other.label == detection.label
+            and _containment(detection, other) >= containment
+            for other in kept
+        ):
+            kept.append(detection)
+    return kept
+
+
+def _containment(a: Detection, b: Detection) -> float:
+    if a.mask is not None and b.mask is not None and a.mask.shape == b.mask.shape:
+        overlap = int(np.count_nonzero(a.mask & b.mask))
+        smaller = min(int(np.count_nonzero(a.mask)), int(np.count_nonzero(b.mask)))
+    else:
+        left = max(a.box_px[0], b.box_px[0])
+        top = max(a.box_px[1], b.box_px[1])
+        right = min(a.box_px[2], b.box_px[2])
+        bottom = min(a.box_px[3], b.box_px[3])
+        overlap = max(0.0, right - left) * max(0.0, bottom - top)
+        smaller = min(_box_area(a.box_px), _box_area(b.box_px))
+    return overlap / smaller if smaller > 0 else 0.0
+
+
+def _box_area(box: BoxXYXY) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
 
 
 def upright_quarter_turns(camera_to_world: CameraToWorld) -> QuarterTurns:

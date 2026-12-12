@@ -27,6 +27,7 @@ from ordo.objects import (
     localize_detection,
     pair_depth_frame,
     rotate_box,
+    suppress_same_object_duplicates,
     upright_quarter_turns,
 )
 from ordo.video import RgbFrame
@@ -71,6 +72,23 @@ class GeometryTests(TestCase):
         self.assertEqual(pair_depth_frame(7), "000007")
         with self.assertRaises(ValueError):
             pair_depth_frame(-1)
+        self.assertEqual(pair_depth_frame(7, offset=1), "000008")
+        with self.assertRaises(ValueError):
+            pair_depth_frame(0, offset=-1)
+
+    def test_contained_same_label_duplicate_is_suppressed_but_neighbours_kept(
+        self,
+    ) -> None:
+        union = detection("chair", (10, 10, 50, 40), score=0.6)
+        inner = detection("chair", (10, 10, 30, 40), score=0.9)
+        neighbour = detection("chair", (30, 10, 50, 40), score=0.5)
+        cup = detection("cup", (12, 12, 20, 20), score=0.4)
+        kept = suppress_same_object_duplicates([union, inner, cup])
+        self.assertEqual(
+            [(d.label, d.score) for d in kept], [("chair", 0.9), ("cup", 0.4)]
+        )
+        kept = suppress_same_object_duplicates([inner, neighbour])
+        self.assertEqual(len(kept), 2)
 
     def test_rotate_box_matches_numpy_rot90(self) -> None:
         source = box_mask((48, 64), (5, 10, 20, 14))

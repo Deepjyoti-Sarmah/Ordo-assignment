@@ -43,6 +43,12 @@ def main() -> int:
     objects.add_argument("--max-depth-m", type=float, default=5.0)
     objects.add_argument("--min-points", type=int, default=20)
     objects.add_argument("--image-size", type=int, default=960)
+    objects.add_argument(
+        "--depth-offset",
+        type=int,
+        default=0,
+        help="assumed pairing: decoded RGB frame n uses depth/pose frame n+OFFSET",
+    )
     objects.add_argument("--no-cloud", action="store_true")
     args = parser.parse_args()
     capture: object = args.capture
@@ -73,6 +79,7 @@ def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
         min_views=int(args.min_views),
         max_depth_m=float(args.max_depth_m),
         min_points=int(args.min_points),
+        depth_offset=int(args.depth_offset),
         write_cloud=not bool(args.no_cloud),
     )
     video = capture / "rgb.mp4"
