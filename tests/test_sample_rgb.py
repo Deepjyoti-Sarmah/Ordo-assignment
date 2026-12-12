@@ -1,79 +1,78 @@
-import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from subprocess import run
 
-SPEC = importlib.util.spec_from_file_location("sample_rgb", Path(__file__).parents[1] / "scripts" / "sample_rgb.py")
-assert SPEC and SPEC.loader
-module = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(module)
+SCRIPT = Path(__file__).parents[1] / "scripts" / "sample_rgb.py"
 
 
-class SampleRgbTests(unittest.TestCase):
-    def test_fails_closed_before_media_extraction(self):
+class SampleRgbCliTests(unittest.TestCase):
+    def fixture(self, root: Path, *, csv_text: str = "timestamp,frame\n1.0,000000\n1.1,000001\n", packet_json: str = '{"packets":[{"pts_time":"-0.1","flags":"KD_"}]}') -> Path:
+        source = root / "sample"
+        (source / "depth").mkdir(parents=True)
+        for frame_id in (0, 1):
+            (source / "depth" / f"{frame_id:06d}.png").touch()
+        (source / "odometry.csv").write_text(csv_text)
+        bindir = root / "bin"
+        bindir.mkdir()
+        ffprobe = bindir / "ffprobe"
+        ffprobe.write_text("#!/usr/bin/env python3\nimport sys\nif '-show_packets' in sys.argv: print(" + repr(packet_json) + ")\nelse: print('0.0\\n0.1')\n")
+        ffprobe.chmod(0o755)
+        return source
+
+    def cli(self, source: Path, bindir: Path):
+        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+        return run(["python3", str(SCRIPT), "--source", str(source), "--audit"], capture_output=True, text=True, env=env)
+
+    def test_audit_cli_reports_counts_and_unverified_candidates_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "depth").mkdir()
-            (root / "depth" / "000000.png").touch()
-            with patch.object(module, "run", return_value='{"packets": [{"pts_time": "-0.066667"}]}'):
-                with self.assertRaisesRegex(ValueError, "unverified"):
-                    module.extract(root, root / "out")
-            self.assertFalse((root / "out").exists())
-
-    def test_nonempty_output_is_rejected_without_overwrite(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "depth").mkdir()
-            (root / "depth" / "000000.png").touch()
-            output = root / "out"
-            output.mkdir()
-            marker = output / "old.png"
-            marker.write_bytes(b"keep")
-            with self.assertRaisesRegex(ValueError, "must be empty"):
-                module.extract(root, output, allow_ambiguous=True)
-            self.assertEqual(marker.read_bytes(), b"keep")
-
-    def test_audit_reports_hypotheses_without_writes_or_verified_pairs(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary)
-            (source / "depth").mkdir()
-            (source / "depth" / "000000.png").touch()
-            (source / "odometry.csv").write_text("timestamp, frame\n1.0, 000000\n1.1, 000001\n")
-            with patch.object(module, "run", side_effect=['{"packets":[{"pts_time":"-0.066667","flags":"K_"}]}', "0.000000\n"]):
-                report = module.inspect(source)
+            source = self.fixture(root)
+            result = self.cli(source, root / "bin")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
             self.assertEqual(report["verified_pair_count"], 0)
-            self.assertEqual(report["ambiguous_pair_count"], 1)
-            self.assertEqual(len(report["hypotheses"]), 3)
+            self.assertEqual(report["ambiguous_pair_count"], 2)
+            self.assertEqual(report["packet_count"], 1)
+            self.assertIn("verified RGB/depth alignment", report["deferred"])
             self.assertFalse((source / "rgb_depth_map.json").exists())
 
-    def test_fixture_selection_and_uncertainty_fields(self):
+    def test_bad_probe_json_fails_cli(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source, output = root / "sample", root / "local-output"
-            (source / "depth").mkdir(parents=True)
-            for frame_id in (0, 2, 1):
-                (source / "depth" / f"{frame_id:06d}.png").touch()
-            calls = []
-            def fake_run(args):
-                calls.append(args)
-                if args[0] == "ffprobe" and "-show_packets" in args:
-                    return json.dumps({"packets": [{"pts_time": "-0.066667"}, {"pts_time": "0.000000"}, {"pts_time": "0.066667"}]})
-                if args[0] == "ffprobe":
-                    return "0.000000,0.000000\n0.066667,0.066667\n"
-                output.mkdir(exist_ok=True)
-                (output / "000000.png").touch()
-                (output / "000001.png").touch()
-                return ""
-            with patch.object(module, "run", side_effect=fake_run):
-                self.assertEqual(module.extract(source, output, allow_ambiguous=True), 2)
-            report = json.loads((output / "rgb_depth_map.json").read_text())
-            self.assertEqual(report["depth_ids"], 3)
-            self.assertEqual([row["candidate_depth_id_by_retained_packet_ordinal"] for row in report["frames"]], [0, 1])
-            self.assertTrue(all(row["association"] == "ambiguous_unverified" for row in report["frames"]))
-            self.assertEqual(report["frames"][0]["decoded_pts_seconds"], "0.000000")
-            self.assertEqual(len(calls), 3)
+            source = self.fixture(root, packet_json="not json")
+            result = self.cli(source, root / "bin")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Invalid ffprobe metadata", result.stderr)
+
+    def test_probe_shape_and_missing_required_fields_fail_cli(self):
+        for packet_json in ('{"packets":{}}', '{"packets":[{"flags":"K_"}]}'):
+            with self.subTest(packet_json=packet_json), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = self.fixture(root, packet_json=packet_json)
+                result = self.cli(source, root / "bin")
+                self.assertEqual(result.returncode, 2)
+
+    def test_csv_missing_nonfinite_and_short_timestamps_fail_cli(self):
+        cases = ["frame\n000000\n", "timestamp,frame\n1.0,000000\nNaN,000001\n", "timestamp,frame\n1.0,000000\n"]
+        for csv_text in cases:
+            with self.subTest(csv_text=csv_text), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = self.fixture(root, csv_text=csv_text)
+                result = self.cli(source, root / "bin")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Invalid odometry.csv", result.stderr)
+
+    def test_audit_does_not_accept_extract_options_or_write_images(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.fixture(root)
+            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}")
+            result = run(["python3", str(SCRIPT), "--source", str(source), "--output", str(root / "out"), "--allow-ambiguous"], capture_output=True, text=True, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "out").exists())
 
 
 if __name__ == "__main__":
