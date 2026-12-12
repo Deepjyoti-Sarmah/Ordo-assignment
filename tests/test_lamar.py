@@ -137,6 +137,19 @@ class GeometryTests(TestCase):
         self.assertEqual(samples, 2)
         self.assertAlmostEqual(spread_deg, 0.0, places=6)
 
+    def test_keeps_only_the_largest_sub_map_component(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = write_session(Path(tmp))
+            (root / "components.txt").write_text(
+                "# timestamp_us, rig, cc_idx\n1000, rig, 0\n1010, rig, 0\n3000, rig, 1\n"
+            )
+            session = read_session(root)
+        self.assertEqual(session.kept_component, 0)
+        self.assertEqual(dict(session.component_sizes), {0: 2, 1: 1})
+        self.assertEqual(session.poses_in_other_components, frozenset({3000}))
+        self.assertIsNone(sensor_to_world(session, "cam", 3000))
+        self.assertEqual(sorted(session.down_in_rig), [1000])
+
     def test_rejects_non_pinhole_camera(self) -> None:
         with TemporaryDirectory() as tmp:
             session = write_session(Path(tmp))

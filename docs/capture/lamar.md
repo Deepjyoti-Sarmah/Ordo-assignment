@@ -23,9 +23,11 @@ LaMAR (ETH Zurich / Microsoft) records head-worn HoloLens 2 walks through the sa
 | `depths.txt` | 851 rows from sensor `depth` at 5 Hz (step 200,000 µs). The raster is a 320×288 16-bit PNG of ray length in mm, 0 = no return. This matches the HoloLens 2 long-throw ToF. `depth` has an extrinsic in `rigs.txt` but **no entry in `sensors.txt`**: its intrinsics are `depth_LUT.npy` (288×320×2, float64). |
 | `gravity.txt` | `# down-in-keyframe`, a unit down vector per rig timestamp. Checked: `R_world_from_rig(t) · down(t)` is constant over the walk (p95 spread 0.40°, max 1.15° over 14,247 samples). The vector is therefore down in the rig frame at t. |
 | `imu.txt` | `timestamp, sensor_id, x, y, z` for `accel_sensor` (m/s², ≈1.1 kHz), `gyro_sensor` and `mag_sensor`, all in sensor axes. |
-| `bt.txt`, `wifi.txt`, `info.txt` | Radio scans and device summary. Not used. |
+| `components.txt` | `# timestamp_us, rig, cc_idx`: the sub-map component of each pose. In this session all 14,263 poses are in component 0. The converter keeps the largest component and marks poses from any other component as missing. |
+| `info.txt` | `depth min 500mm`, `depth max 5460mm`, `depth confidence filter >100`. Depth is pre-filtered and has no confidence raster, so none is written. |
+| `bt.txt`, `wifi.txt` | Radio scans. Not used. |
 
-**Timestamps** are integers on one device clock in **microseconds**. Evidence: the image step is 33,015 at 30 Hz, the depth step is 200,000 at 5 Hz, and the walk spans 169 s. 3,716 of 3,725 `hetlf` image timestamps and 847 of 851 depth timestamps have an exact `trajectories.txt` row.
+**Timestamps** are integers on one device clock in **microseconds**. Evidence: the `components.txt` header says `timestamp_us`, the image step is 33,015 at 30 Hz, the depth step is 200,000 at 5 Hz, and the walk spans 169 s. 3,716 of 3,725 `hetlf` image timestamps and 847 of 851 depth timestamps have an exact `trajectories.txt` row.
 
 **Common frame:** no. Each raw `hl_` session's trajectory starts at ≈identity in its own odometry frame. LaMAR's cross-session alignment (`proc/alignment*`, `registration/`) is not in these session zips. The two converted walks therefore **cannot be compared directly** without a registration step.
 

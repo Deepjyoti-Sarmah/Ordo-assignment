@@ -19,6 +19,7 @@ trajectories.txt has a row at exactly the image or depth timestamp; nothing
 is interpolated.
 """
 
+import bisect
 import csv
 import json
 import math
@@ -161,8 +162,12 @@ class SensorRecord:
 class LamarSession:
     """Parsed session metadata; no image or depth pixels decoded.
 
-    Record lists are sorted by timestamp. `world_from_rig` holds every
-    trajectories.txt row for `rig_id`; a timestamp absent from it has no pose.
+    Record lists are sorted by timestamp. `world_from_rig` holds the
+    trajectories.txt rows for `rig_id` in the kept sub-map component; a
+    timestamp absent from it has no pose. Odometry is only consistent within
+    one component (RAW-DATA.md), so poses of other components are dropped and
+    their timestamps listed in `poses_in_other_components`.
+    `component_sizes` counts poses per component ID ({} if no components.txt).
     """
 
     directory: Path
@@ -174,14 +179,17 @@ class LamarSession:
     images: Mapping[SensorId, Sequence[SensorRecord]]
     depths: Sequence[SensorRecord]
     down_in_rig: Mapping[TimestampUs, tuple[float, float, float]]
+    kept_component: int | None
+    component_sizes: Mapping[int, int]
+    poses_in_other_components: frozenset[TimestampUs]
 
 
 def read_session(directory: Path) -> LamarSession:
     """Parse sensors, rigs, trajectories, images, depths and gravity text files.
 
     Raises LamarError naming the file and line for malformed rows, more than
-    one rig, or a camera that is not PINHOLE. depths.txt and gravity.txt are
-    optional.
+    one rig, or a camera that is not PINHOLE. depths.txt, gravity.txt and
+    components.txt are optional; with components, the largest one is kept.
     """
     cameras: dict[SensorId, PinholeCamera] = {}
     for line, row in _rows(directory / "sensors.txt", required=True):
@@ -216,6 +224,25 @@ def read_session(directory: Path) -> LamarSession:
         if timestamp in world_from_rig:
             raise LamarError(f"trajectories.txt:{line}: duplicate pose at {timestamp}")
         world_from_rig[timestamp] = _pose(row[2:], context=f"trajectories.txt:{line}")
+    component_of: dict[TimestampUs, int] = {}
+    for line, row in _rows(directory / "components.txt", required=False):
+        if len(row) != 3 or not row[2].isdecimal():
+            raise LamarError(f"components.txt:{line}: expected `timestamp, rig, index`")
+        if row[1] == rig_id:
+            component_of[_timestamp(row[0], context=f"components.txt:{line}")] = int(
+                row[2]
+            )
+    sizes: dict[int, int] = {}
+    for timestamp in world_from_rig:
+        if timestamp not in component_of and component_of:
+            raise LamarError(f"components.txt: no component for pose at {timestamp}")
+        component = component_of.get(timestamp)
+        if component is not None:
+            sizes[component] = sizes.get(component, 0) + 1
+    kept = max(sorted(sizes), key=lambda c: sizes[c]) if sizes else None
+    dropped = frozenset(t for t in world_from_rig if component_of.get(t, kept) != kept)
+    for timestamp in dropped:
+        del world_from_rig[timestamp]
     images: dict[SensorId, list[SensorRecord]] = {}
     for line, row in _rows(directory / "images.txt", required=True):
         images.setdefault(row[1], []).append(
@@ -240,7 +267,10 @@ def read_session(directory: Path) -> LamarSession:
         world_from_rig=world_from_rig,
         images={k: sorted(v, key=lambda r: r.timestamp_us) for k, v in images.items()},
         depths=sorted(depths, key=lambda r: r.timestamp_us),
-        down_in_rig=down_in_rig,
+        down_in_rig={t: v for t, v in down_in_rig.items() if t not in dropped},
+        kept_component=kept,
+        component_sizes=sizes,
+        poses_in_other_components=dropped,
     )
 
 
@@ -313,7 +343,7 @@ def nearest_within(
     """
     if not sorted_timestamps:
         return None
-    i = int(np.searchsorted(np.asarray(sorted_timestamps), query))
+    i = bisect.bisect_left(sorted_timestamps, query)
     best = min(
         (j for j in (i - 1, i) if 0 <= j < len(sorted_timestamps)),
         key=lambda j: (abs(sorted_timestamps[j] - query), j),
@@ -436,7 +466,11 @@ def convert_session(
         depth_ts = ""
         if camera_pose is None:
             counts["missing_pose"] += 1
-            pose_note = "missing: no trajectories.txt row at the image timestamp"
+            pose_note = (
+                "missing: pose is in a different sub-map component"
+                if record.timestamp_us in session.poses_in_other_components
+                else "missing: no trajectories.txt row at the image timestamp"
+            )
         else:
             counts["posed"] += 1
             pose_note = "exact"
@@ -533,6 +567,10 @@ def convert_session(
             " axes (not rotated into the camera); magnetometer dropped",
         ],
         "world": {
+            "sub_map_components": {
+                str(k): v for k, v in session.component_sizes.items()
+            },
+            "kept_component": session.kept_component,
             "frame": "session-local device odometry (starts near identity); not the"
             " LaMAR common map frame",
             "gravity_alignment": None
@@ -650,7 +688,8 @@ def _encode_video(images: Sequence[Path], target: Path, *, fps: float) -> None:
         command = [
             "ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}",
             "-i", str(Path(scratch) / f"%06d{suffix}"),
-            "-c:v", "libx264", "-bf", "0", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-bf", "0", "-crf", "18",
+            "-pix_fmt", "yuv420p",
             str(target),
         ]  # fmt: skip
         result = subprocess.run(command, capture_output=True, text=True, check=False)
