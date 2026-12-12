@@ -110,6 +110,10 @@ def main() -> int:
             str(work / "walk2-map"),
             "--output",
             str(work / "change"),
+            "--capture1",
+            str(work / "walk1-capture"),
+            "--capture2",
+            str(work / "walk2-capture"),
         ]
     )
     report = json.loads((work / "change" / "change_report.json").read_text())
@@ -131,6 +135,10 @@ def main() -> int:
         "inlier_rmse_cm": registration["inlier_rmse_cm"],
         "uncertainty_cm": registration["uncertainty_cm"],
         "held_out_folds": registration["held_out"]["folds"],
+        "negative_control_clusters": [
+            {k: c[k] for k in ("kind", "voxels", "centroid_m", "transient")}
+            for c in report["geometry_changes"]["clusters"]
+        ],
         "estimated_up": registration["estimated_up"],
     }
     (work / "selftest.json").write_text(json.dumps(summary, indent=2) + "\n")

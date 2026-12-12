@@ -81,6 +81,9 @@ def main() -> int:
     # Without inventories only the geometry-level change is reported.
     for name in ("objects1", "objects2"):
         change.add_argument(f"--{name}", type=Path)
+    # Capture dirs give per-frame depth for visibility instead of the proxy.
+    for name in ("capture1", "capture2"):
+        change.add_argument(f"--{name}", type=Path)
     change.add_argument(
         "--common-frame",
         action="store_true",
@@ -285,6 +288,8 @@ def _change(args: argparse.Namespace) -> int:
             output=output,
             common_frame=bool(args.common_frame),
             scale_unknown=bool(args.scale_unknown),
+            capture1=_optional_path(args.capture1),
+            capture2=_optional_path(args.capture2),
         )
     except (WalkOutputError, ChangeInputError, OSError) as exc:
         print(f"change: {exc}", file=sys.stderr)
@@ -306,6 +311,12 @@ def _samples(
             )
         pts = pts_s[ordinal] if ordinal < len(pts_s) else None
         yield RgbSample(ordinal=ordinal, pts_s=pts, image=image)
+
+
+def _optional_path(value: object) -> Path | None:
+    if value is None or isinstance(value, Path):
+        return value
+    raise SystemExit(f"change: expected a path, got {value!r}")
 
 
 if __name__ == "__main__":

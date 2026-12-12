@@ -19,7 +19,14 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from ordo.walk_outputs import WalkOutputError, read_inventory, read_walk_map
+from ordo.visibility import VisibilityModel
+from ordo.walk_outputs import (
+    CameraFrame,
+    PinholeCamera,
+    WalkOutputError,
+    read_inventory,
+    read_walk_map,
+)
 
 type Box = tuple[tuple[float, float, float], tuple[float, float, float]]
 
@@ -480,7 +487,9 @@ class JointSfmFrameTest(unittest.TestCase):
     def test_common_frame_stays_identity_and_validates(self) -> None:
         registration = self.report["registration"]
         recovered = np.array(registration["transform_walk2_to_walk1_map_units"])
-        self.assertLess(np.abs(recovered - np.eye(4)).max(), 0.02)
+        # Common frame: identity is kept exactly; ICP only reports a diagnostic.
+        self.assertEqual(recovered.tolist(), np.eye(4).tolist())
+        self.assertIsNotNone(registration["rejected_icp_update_cm"])
         self.assertEqual(registration["status"], "pass")
         self.assertTrue(math.isfinite(registration["uncertainty_map_units"]))
         for fold in registration["held_out"]["folds"]:
@@ -514,3 +523,24 @@ class JointSfmFrameTest(unittest.TestCase):
         self.assertTrue(near, clusters)
         for cluster in near:
             self.assertEqual(cluster["transient"], "near a detected person")
+
+
+class PerFrameDepthVisibilityTest(unittest.TestCase):
+    """A spot occupied early and seen through later ends ``free`` (a passer-by)."""
+
+    def test_final_state_follows_the_last_depth_frame(self) -> None:
+        camera = PinholeCamera(fx=32.0, fy=32.0, cx=32.0, cy=24.0, width=64, height=48)
+        frames = tuple(
+            CameraFrame(frame_id=f"{i:06d}", camera_to_world=np.eye(4), camera=camera)
+            for i in range(4)
+        )
+        # Frames 0-1: a surface at 2 m (person); frames 2-3: wall at 4 m.
+        rasters = {
+            f"{i:06d}": np.full((48, 64), 2.0 if i < 2 else 4.0) for i in range(4)
+        }
+        model = VisibilityModel(
+            frames, np.zeros((0, 3)), max_range_m=5.0, depth_of=rasters.get
+        )
+        points = np.array([[0.0, 0.0, 2.0], [0.0, 0.0, 4.0], [0.0, 0.0, -1.0]])
+        states = model.final_state(points, tolerance_m=0.1).tolist()
+        self.assertEqual(states, [0, 1, -1])
