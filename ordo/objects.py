@@ -387,6 +387,19 @@ def associate_sightings(
     return sorted(instances, key=lambda o: (o.frame_ids[0], o.label, o.centroid_m))
 
 
+class PlacedInstance(Protocol):
+    """What duplicate checks read from an instance or a merged shelving run."""
+
+    @property
+    def label(self) -> str: ...
+
+    @property
+    def centroid_m(self) -> Vector3: ...
+
+    @property
+    def frame_ids(self) -> tuple[FrameId, ...]: ...
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DuplicateSuspect:
     first: int
@@ -396,7 +409,7 @@ class DuplicateSuspect:
 
 
 def suspected_duplicates(
-    instances: Sequence[ObjectInstance], *, within_m: float
+    instances: Sequence[PlacedInstance], *, within_m: float
 ) -> list[DuplicateSuspect]:
     """Same-label instance pairs closer than ``within_m`` for human review.
 

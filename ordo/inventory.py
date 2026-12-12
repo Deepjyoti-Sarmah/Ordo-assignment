@@ -17,7 +17,6 @@ People are blurred in memory before any image is encoded or written.
 import hashlib
 import io
 import json
-import math
 import os
 import platform
 import re
@@ -26,9 +25,7 @@ import warnings
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import combinations
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,10 +38,8 @@ from ordo.objects import (
     Detection,
     Detector,
     Localization,
-    ObjectInstance,
     QuarterTurns,
     Sighting,
-    Vector3,
     associate_sightings,
     detect_in_source_frame,
     localize_detection,
@@ -56,6 +51,16 @@ from ordo.objects import (
 from ordo.pairing import OFFSETS, judge_pairing, sample_for_frame, score_offsets
 from ordo.pairing import RULE as PAIRING_RULE
 from ordo.projection import project_depth_to_world
+from ordo.shelving import (
+    NOMINAL_CAMERA_HEIGHT_M,
+    STRUCTURAL_LABELS,
+    InventoryEntry,
+    RunTolerances,
+    UpAxis,
+    audit_duplicates,
+    merge_shelving_runs,
+    units_per_metre_from_camera_heights,
+)
 from ordo.walk_source import (
     VisiblePoints,
     Walk,
@@ -66,12 +71,7 @@ from ordo.walk_source import (
 EVIDENCE_LONG_SIDE_PX = 960
 REVIEW_PENDING = "pending_human_review"
 _PAIRING_CHECK_EVERY = 3  # frame IDs between pairing-check samples
-_STRUCTURAL_LABELS = frozenset({"shelf section", "shelf", "fridge/freezer", "fridge"})
-_SHELVING_GAP_M = 0.25
 _NOMINAL_SIGHTING_MERGE_M = 0.5
-
-type _UpAxis = Literal["y", "z"]
-type _Bounds = tuple[Vector3, Vector3]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -120,138 +120,6 @@ class RgbSample:
     ordinal: int
     pts_s: float | None
     image: NDArray[np.uint8]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _ShelvingRun(ObjectInstance):
-    """A structural instance whose sections can share supporting frames."""
-
-    bounds: _Bounds
-
-    @property
-    def aabb_m(self) -> _Bounds:
-        return self.bounds
-
-    @property
-    def frame_ids(self) -> tuple[FrameId, ...]:
-        return tuple(sorted({s.frame_id for s in self.sightings}))
-
-
-def merge_shelving_runs(
-    instances: Sequence[ObjectInstance], *, up_axis: _UpAxis, max_gap: float
-) -> list[ObjectInstance]:
-    """Merge aligned same-class structural boxes after sighting association.
-
-    Supply nonempty-sighting instances in one finite world coordinate frame, with
-    +Y or +Z up and a nonnegative ``max_gap`` in that frame's length units.
-    Each run is a connected component of original boxes (not growing envelopes).
-    It carries their bounding union and all sightings, including co-visible ones;
-    ``frame_ids`` counts each supporting frame once. Returns a new list ordered by
-    the first input member of each run, reusing unchanged instances and sightings.
-    """
-    boxes = {
-        i: instance.aabb_m
-        for i, instance in enumerate(instances)
-        if instance.label in _STRUCTURAL_LABELS
-    }
-    vertical = 1 if up_axis == "y" else 2
-    horizontal = 2 if up_axis == "y" else 1
-    remaining = set(boxes)
-    merged: list[ObjectInstance] = []
-    for i, instance in enumerate(instances):
-        if i not in boxes:
-            merged.append(instance)
-            continue
-        if i not in remaining:
-            continue
-        remaining.remove(i)
-        component = [i]
-        for member in component:
-            neighbours = {
-                j
-                for j in remaining
-                if instances[j].label == instance.label
-                and _aligned_boxes(
-                    boxes[member],
-                    boxes[j],
-                    vertical=vertical,
-                    horizontal=horizontal,
-                    max_gap=max_gap,
-                )
-            }
-            remaining.difference_update(neighbours)
-            component.extend(neighbours)
-        if len(component) == 1:
-            merged.append(instance)
-            continue
-        lows, highs = zip(*(boxes[j] for j in component), strict=True)
-        x0, y0, z0 = map(min, zip(*lows, strict=True))
-        x1, y1, z1 = map(max, zip(*highs, strict=True))
-        merged.append(
-            _ShelvingRun(
-                label=instance.label,
-                sightings=tuple(
-                    sorted(
-                        (s for j in sorted(component) for s in instances[j].sightings),
-                        key=lambda s: s.frame_id,
-                    )
-                ),
-                bounds=((x0, y0, z0), (x1, y1, z1)),
-            )
-        )
-    return merged
-
-
-def _aligned_boxes(
-    first: _Bounds, second: _Bounds, *, vertical: int, horizontal: int, max_gap: float
-) -> bool:
-    low_a, high_a = first
-    low_b, high_b = second
-    spans_a = [hi - lo for lo, hi in zip(low_a, high_a, strict=True)]
-    spans_b = [hi - lo for lo, hi in zip(low_b, high_b, strict=True)]
-    if spans_a[0] > spans_a[horizontal] and spans_b[0] > spans_b[horizontal]:
-        long, cross = 0, horizontal
-    elif spans_a[horizontal] > spans_a[0] and spans_b[horizontal] > spans_b[0]:
-        long, cross = horizontal, 0
-    else:
-        return False
-    gap = max(low_a[long], low_b[long]) - min(high_a[long], high_b[long])
-    # Requiring substantial transverse overlap avoids joining parallel aisles
-    # or stacked fixtures just because their ends are near one another.
-    return gap <= max_gap and all(
-        min(high_a[axis], high_b[axis]) - max(low_a[axis], low_b[axis])
-        >= 0.5 * min(spans_a[axis], spans_b[axis])
-        for axis in (cross, vertical)
-    )
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class DuplicateAudit:
-    same_class_pairs_below_merge_distance: int
-    class_histogram: dict[str, int]
-
-
-def audit_duplicates(
-    instances: Sequence[ObjectInstance], *, merge_distance: float
-) -> DuplicateAudit:
-    """Count residual same-label pairs strictly within the association distance.
-
-    Supply the final supported instances (nonempty sightings in one world frame)
-    and the nonnegative merge distance in their length units. Counts unordered
-    Euclidean centroid pairs, even if co-visible; proximity is not proof of a
-    duplicate. Returns a fresh histogram (by label) and does not modify inputs.
-    """
-    by_class: dict[str, list[Vector3]] = {}
-    for instance in instances:
-        by_class.setdefault(instance.label, []).append(instance.centroid_m)
-    return DuplicateAudit(
-        same_class_pairs_below_merge_distance=sum(
-            math.dist(first, second) < merge_distance
-            for centroids in by_class.values()
-            for first, second in combinations(centroids, 2)
-        ),
-        class_histogram={label: len(by_class[label]) for label in sorted(by_class)},
-    )
 
 
 def build_inventory(
@@ -403,7 +271,7 @@ def build_inventory(
             "sampled_without_rgb": len(without_rgb),
         },
         merge_distance=settings.merge_distance_m,
-        shelving_gap=_SHELVING_GAP_M,
+        shelving=RunTolerances.nominal(),
         up_axis="y",
         max_depth=settings.max_depth_m,
         name=capture.name,
@@ -426,7 +294,9 @@ def build_walk_inventory(
     walk's view. Lengths are in the walk's units: with metric scale the
     merge distance is ``settings.merge_distance_m``; without it the merge
     distance is ``merge_fraction`` times the median sighting depth, a
-    scale-free rule, and ``max_depth_m`` is not applied. Fails before
+    scale-free rule, and ``max_depth_m`` is not applied. The shelving-run
+    tolerances are nominal metres, converted for a scale-unknown floor-aligned
+    walk by assuming a 1.4 m median camera height (see ``ordo.shelving``). Fails before
     writing anything if ``output`` is nonempty.
     """
     started = time.perf_counter()
@@ -470,16 +340,19 @@ def build_walk_inventory(
             localize=localize,
         )
     depths = [s.localization.median_depth_m for s in collector.sightings]
+    up_axis: UpAxis = "z" if walk.world_up == (0.0, 0.0, 1.0) else "y"
     if walk.metric:
         merge_distance = settings.merge_distance_m
         rule = "merge_distance_m (metric walk)"
-        shelving_gap = _SHELVING_GAP_M
+        units_per_metre, scale_rule = 1.0, "metric walk"
     else:
         merge_distance = merge_fraction * float(np.median(depths)) if depths else 1.0
         rule = f"{merge_fraction} x median sighting depth (scale unknown)"
-        shelving_gap = (_SHELVING_GAP_M / _NOMINAL_SIGHTING_MERGE_M) * merge_distance
+        units_per_metre, scale_rule = _walk_units_per_metre(
+            walk, up_axis=up_axis, merge_distance=merge_distance
+        )
+    shelving = RunTolerances.nominal(units_per_metre=units_per_metre)
     units = "metres" if walk.metric else "SfM units (scale unknown)"
-    up_axis = "z" if walk.world_up == (0.0, 0.0, 1.0) else "y"
     return collector.write(
         output,
         started=started,
@@ -514,16 +387,43 @@ def build_walk_inventory(
             + ("metres." if walk.metric else "SfM units: scale is unknown."),
             "Depth comes from SfM/stereo cloud points, not per-pixel depth.",
             f"Merge distance rule: {rule} = {merge_distance:.4g}.",
+            f"Shelving-run tolerances use {units_per_metre:.4g} units per metre "
+            f"({scale_rule}): max_gap {shelving.max_gap:.4g}, max_thickness "
+            f"{shelving.max_thickness:.4g}.",
         ],
         report_frames={
             "registered": len(walk.frames),
             "unregistered": walk.unregistered,
         },
         merge_distance=merge_distance,
-        shelving_gap=shelving_gap,
+        shelving=shelving,
         up_axis=up_axis,
         max_depth=None,
         name=walk.name,
+    )
+
+
+def _walk_units_per_metre(
+    walk: Walk, *, up_axis: UpAxis, merge_distance: float
+) -> tuple[float, str]:
+    """Nominal scale of a scale-unknown walk for the shelving-run tolerances.
+
+    In a floor-aligned walk frame (floor at up = 0) the median camera height
+    is taken to be ``NOMINAL_CAMERA_HEIGHT_M``. Otherwise the association
+    distance is taken to be the metric default ``merge_distance_m``.
+    """
+    axis = 2 if up_axis == "z" else 1
+    if re.search(rf"floor {up_axis} = 0\b", walk.world, re.IGNORECASE):
+        heights = [float(f.camera_to_world[axis, 3]) for f in walk.frames]
+        if heights and float(np.median(heights)) > 0:
+            return (
+                units_per_metre_from_camera_heights(heights),
+                f"median camera height {float(np.median(heights)):.4g} = nominal "
+                f"{NOMINAL_CAMERA_HEIGHT_M} m",
+            )
+    return (
+        merge_distance / _NOMINAL_SIGHTING_MERGE_M,
+        f"merge distance = nominal {_NOMINAL_SIGHTING_MERGE_M} m (no floor frame)",
     )
 
 
@@ -624,8 +524,8 @@ class _Collector:
         caveats: list[str],
         report_frames: dict[str, object],
         merge_distance: float,
-        shelving_gap: float,
-        up_axis: _UpAxis,
+        shelving: RunTolerances,
+        up_axis: UpAxis,
         max_depth: float | None,
         name: str,
     ) -> InventoryResult:
@@ -642,7 +542,7 @@ class _Collector:
         instances = merge_shelving_runs(
             associate_sightings(self.sightings, merge_distance_m=merge_distance),
             up_axis=up_axis,
-            max_gap=shelving_gap,
+            tolerances=shelving,
         )
         supported = [i for i in instances if len(i.frame_ids) >= settings.min_views]
         unsupported = [i for i in instances if len(i.frame_ids) < settings.min_views]
@@ -688,17 +588,22 @@ class _Collector:
                     "min_score": settings.min_score,
                     "person_blur_score": settings.person_score,
                     "merge_distance": merge_distance,
-                    "shelving_max_gap": shelving_gap,
+                    "shelving_max_gap": shelving.max_gap,
+                    "shelving_max_thickness": shelving.max_thickness,
                     "min_views": settings.min_views,
                     "max_depth": max_depth,
                     "min_depth_points": settings.min_points,
                     "units": manifest.get("units"),
                 },
                 "association": "same-label centroid-linkage merge within merge_distance; "
-                "groups that share a frame never merge in this pass; then aligned same-label "
-                "structural boxes merge into shelving runs within shelving_max_gap, even "
-                "if co-visible; supported = at least min_views distinct frames",
-                "structural_classes": sorted(_STRUCTURAL_LABELS),
+                "groups that share a frame never merge in this pass; then same-label "
+                "structural boxes whose vertical extents overlap and whose floor "
+                "footprints are within shelving_max_gap (in any horizontal direction, "
+                "offset along an elongated box's long axis) merge into shelving runs, "
+                "nearest centroids first, while every run centroid stays within "
+                "shelving_max_thickness of the run's centre line, even if co-visible; "
+                "supported = at least min_views distinct frames",
+                "structural_classes": sorted(STRUCTURAL_LABELS),
                 "unsupported": [
                     {
                         "label": i.label,
@@ -793,7 +698,7 @@ class _Collector:
         )
 
 
-def _instance_ids(instances: list[ObjectInstance]) -> list[str]:
+def _instance_ids(instances: Sequence[InventoryEntry]) -> list[str]:
     counts: Counter[str] = Counter()
     ids: list[str] = []
     for instance in instances:
@@ -809,7 +714,7 @@ def _rounded(vector: tuple[float, ...]) -> list[float]:
 
 def _object_json(
     identifier: str,
-    instance: ObjectInstance,
+    instance: InventoryEntry,
     records: Mapping[FrameId, _FrameRecord],
     digests: Mapping[FrameId, str],
     rgb_size: tuple[int, int],

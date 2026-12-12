@@ -55,6 +55,8 @@ include = [
     "tests/test_map_redaction.py",
     "tests/test_walk_*.py",
     "tests/test_sfm_outputs.py",
+    "scripts/remerge_inventory.py",
+    "tests/test_remerge_inventory.py",
     "pyproject.toml",
 ]
 
@@ -77,6 +79,8 @@ include = [
     "tests/test_map_redaction.py",
     "tests/test_walk_*.py",
     "tests/test_sfm_outputs.py",
+    "scripts/remerge_inventory.py",
+    "tests/test_remerge_inventory.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

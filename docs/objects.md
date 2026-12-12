@@ -39,7 +39,7 @@ The output directory must be new or empty. Exit 0 means the run completed. It do
 
 ## Outputs (all local; never commit)
 
-- `inventory.json` is a scene-v1 manifest (`dataset/schema/scene-v1.schema.json`, loaded by `dataset/scene.py`). Each `objects[]` entry is a supported instance with `id`, `label`, `position_m` (median of sighting centroids), `aabb_m`, `views` (distinct supporting frames), `confidence` (mean score), `localization_spread_m`, `thumbnail`, and `evidence[]`. There is one evidence entry per sighting (a shelving run can have multiple in one frame), with `frame_id`, odometry `timestamp_s`, `video_pts_s`, `image`, `sha256`, `review: pending_human_review`, `bbox_px` in evidence-image pixels and `source_bbox_px` in the recorded raster. `inventory` records the pairing rule and its evidence, the detector version and weights digest, the thresholds, excluded single-view candidates, and suspected duplicates.
+- `inventory.json` is a scene-v1 manifest (`dataset/schema/scene-v1.schema.json`, loaded by `dataset/scene.py`). Each `objects[]` entry is a supported instance with `id`, `label`, `position_m` (median of sighting centroids; for a shelving run, the centre of its union box), `aabb_m` (median of per-view bounds; for a run, the union of its sections' boxes), `views` (distinct supporting frames), `confidence` (mean score), `localization_spread_m` (for a run, the largest section spread), `thumbnail`, and `evidence[]`. There is one evidence entry per sighting (a shelving run can have multiple in one frame), with `frame_id`, odometry `timestamp_s`, `video_pts_s`, `image`, `sha256`, `review: pending_human_review`, `bbox_px` in evidence-image pixels and `source_bbox_px` in the recorded raster. `inventory` records the pairing rule and its evidence, the detector version and weights digest, the thresholds, excluded single-view candidates, and suspected duplicates.
 - `report.json` holds frame counts, detections kept and rejected for missing depth, instances per class, the duplicate audit, runtime by phase, and the host.
 - `frames/frame-NNNNNN.jpg` contains upright evidence frames with the long side at 960 px, written only for frames that support a reported instance. `crops/<id>.jpg` holds the best view of each instance.
 - `context.ply` is a sparse coloured cloud (every 4th depth pixel of the sampled frames) for the viewer. Its colours depend on the pairing recorded in `inventory.pairing`.
@@ -123,39 +123,140 @@ uv run --group detect python -m ordo objects \
 
 ### Shelving runs and duplicate audit (T4)
 
-After normal same-frame suppression and cross-frame association, merge boxes
-of the **same** structural label (`shelf section`, `shelf`, `fridge/freezer`,
-`fridge`). Infer each box's long axis from its strictly longer horizontal AABB
-span, excluding the declared up axis. Merge a pair only when those axes agree,
-the intervals overlap or have a gap at most `shelving_max_gap` along that axis,
-and the intervals on both other axes overlap by at least half the shorter span
-on each axis (a zero-width interval must at least touch). Tied horizontal spans
-have no inferred direction. This conservative axis-aligned rule does not reliably
-resolve diagonal fixtures, and the overlap check is a heuristic for keeping
-parallel aisles and stacked fixtures separate.
+`ordo.shelving` owns the rule. `ordo objects` applies it in both capture mode
+and walk mode (`--walk`), inside the shared writer: after same-frame
+suppression and cross-frame association, before the `min_views` support
+filter, the duplicate audit and the write of `inventory.json`.
 
-The cap is **0.25 m** in metric inputs. In scale-unknown walks it is **half the
-walk's association distance**, preserving the nominal 0.25:0.50 ratio. With the
-default association rule this is 0.06 × median sighting depth, in SfM units,
-not an estimate of 25 physical centimetres. The effective cap is recorded at
-`inventory.thresholds.shelving_max_gap`. Thresholds were set before inspecting
-any real inventory results.
+**Rule.** Only boxes of the **same** structural label (`shelf section`,
+`shelf`, `fridge/freezer`, `fridge`) can join. Two boxes link when:
 
-Join connected sections using only the original box pairs, not newly enlarged
-boxes. A run keeps the bounding union of the member boxes and every sighting,
-even if two sections were seen in the same frame. The support count still uses
-distinct frames; centroid and confidence use all retained sightings. This is a
-structural exception to the co-visibility rule. Movable objects do not get this
-second merge pass.
+- their vertical (up-axis) extents overlap by at least half the shorter one,
+  which keeps stacked fixtures apart;
+- their floor footprints overlap, or the Euclidean gap between the two
+  footprint rectangles is at most `shelving_max_gap`. The gap is measured in
+  any horizontal direction, so sections end to end along a diagonal shelf
+  merge like axis-aligned ones;
+- for each box whose footprint is elongated (longer horizontal span at least
+  1.5 × the shorter), the offset between the footprint centres lies along
+  its long axis, or sideways by at most `shelving_max_gap`. This keeps
+  back-to-back faces apart when their footprints touch.
 
-`report.json` → `duplicate_audit` records the effective association
-`merge_distance`, the `class_histogram` of supported instances, and
-`same_class_pairs_below_merge_distance`: the number of unordered same-label
-pairs whose centroid distance is strictly less than that threshold, after both
-merges and the support filter. Zero is the target, not a gate. Nearby distinct
-objects can legitimately count; the audit does not discard them. The existing
-wider-radius `inventory.suspected_duplicates` list still includes co-visibility
-for manual review.
+Links are applied nearest centroids first. A link joins two runs only if every
+member centroid stays within `shelving_max_thickness` of the least-squares line
+through the run's centroids in the floor plane. A shelving run is straight, so
+a collinear chain A–B–C becomes one run even when A and C are far apart. An
+L-shaped chain stops at its corner. Parallel shelves across an aisle stay
+apart: on clean boxes the aisle exceeds the gap, and on inflated boxes the
+centroids fail the line test once a run has three members.
+
+A run is a distinct type, `ordo.shelving.ShelvingRun`, not an
+`ObjectInstance`. `ObjectInstance` still promises at most one sighting per
+frame. A run keeps every member sighting, including several from one frame,
+because adjacent sections are routinely detected together. Its `frame_ids` (and
+`views`) count each frame once. `aabb_m` is the union of the section boxes,
+`position_m` is that box's centre, and `localization_spread_m` is the largest
+section spread. The inventory writer accepts `ObjectInstance | ShelvingRun`.
+Movable classes never enter this pass.
+
+**Units and how the tolerances are set.** Nominal values are
+`shelving_max_gap` = **0.25 m** (from the spec) and `shelving_max_thickness` =
+**0.5 m** (`RunTolerances.nominal`):
+
+- Capture mode and metric walks use these in metres.
+- Scale-unknown walks (`ordo objects --walk`, SfM units) need a scale
+  assumption. If the walk frame is floor-aligned (`floor z = 0` in the ledger
+  `world`), the median camera height above the floor, from all registered
+  frames in the ledger, is taken to be **1.4 m**. Units per metre are then
+  median camera height ÷ 1.4, and both tolerances are scaled by that factor.
+  This is a nominal scale, not a measurement: a 10% error in the assumed
+  height is a 10% error in both tolerances.
+- If the walk frame is not floor-aligned, the walk's association distance is
+  taken to be the metric 0.5 m default instead.
+
+The effective values are recorded at `inventory.thresholds.shelving_max_gap`
+and `shelving_max_thickness`, and the rule appears in `unavailable[]`.
+
+**Duplicate audit.** `report.json` → `duplicate_audit` records the effective
+association `merge_distance`, the `class_histogram` of supported instances,
+and `same_class_pairs_below_merge_distance`. That count is the number of
+unordered same-label pairs whose centroid distance is strictly less than the
+threshold, after both merges and the support filter. Zero is the target, not a
+gate. The wider `inventory.suspected_duplicates` list (pairs within 2 × the
+association distance, with co-visibility) is still written for review.
+
+**Changed after seeing a result.** The first version of this rule had no
+thickness test: runs were the plain connected components of the pairwise
+links. On the real walks it chained 71 of 77 mono sections (and 31/49
+stereo_gs, 35/39 stereo_rs) into one run spanning most of the store. The cause
+is that walk-mode section boxes are inflated: they span the 5th–95th
+percentiles of cloud points inside the mask, including background behind the
+shelf. Median mono section footprint is 2.36 × 2.14 SfM units (about 5.3 ×
+4.8 m nominal), and 722 of 2926 same-label pairs overlap. I added the
+centroid-line test and its 0.5 m nominal value after that result. I tried 0.3,
+0.5 and 0.75 m on the same data and chose 0.5 m as a shelf-depth-sized
+tolerance. The real-data numbers below therefore are not a blind test of the
+rule.
+
+#### Real-walk result without rerunning the detector
+
+`scripts/remerge_inventory.py` applies the same `shelving_run_groups` rule and
+the duplicate audit to an existing `inventory.json`. It uses the stored
+`aabb_m` and `position_m` and writes a new `inventory.json` and
+`duplicate_audit.json`. No image is copied. Evidence `image` and `thumbnail`
+paths stay relative to the source inventory's directory, which is recorded as
+`inventory.shelving_remerge.evidence_root`. Each output object lists its
+`source_ids`. A run takes the thumbnail of the member that holds its
+best-scoring evidence. Unlike the in-pipeline pass, only supported objects are
+available, so unsupported single-view sections cannot bridge two runs. The
+stored boxes are already medians of per-view bounds.
+
+```sh
+O=/home/deepjyoti/Documents/Assigment/Ordo-assignment/.orchestration
+for w in mono stereo_gs stereo_rs; do
+  uv run --locked python -m scripts.remerge_inventory \
+    $O/objects-$w/inventory.json \
+    --output $O/score-gaps/object-instances/$w \
+    --trajectory $O/ordo-run/$w/trajectory.csv
+done
+```
+
+Each run took 0.3–0.4 s of wall time. Scale comes from the median `z_sfm` of
+every registered camera in the walk's `trajectory.csv` (399, 431 and 456
+cameras), taken to be 1.4 m:
+
+| Walk | Median camera z (SfM) | Units/m | `max_gap` | `max_thickness` | Association distance |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| mono | 0.6220 | 0.4443 | 0.111 | 0.222 | 0.222 |
+| stereo_gs | 0.7433 | 0.5309 | 0.133 | 0.265 | 0.076 |
+| stereo_rs | 0.7144 | 0.5103 | 0.128 | 0.255 | 0.061 |
+
+Class histograms (supported instances) before → after:
+
+| Walk | shelf section | fridge/freezer | shopping basket | shopping cart | fire extinguisher | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mono | 77 → 19 | 2 → 2 | 3 → 3 | 1 → 1 | 1 → 1 | 84 → 26 |
+| stereo_gs | 49 → 15 | – | 1 → 1 | – | – | 50 → 16 |
+| stereo_rs | 39 → 8 | – | 1 → 1 | 1 → 1 | – | 41 → 10 |
+
+Duplicate counts before → after:
+
+| Walk | Audit: same-class pairs < association distance | `suspected_duplicates` (≤ 2 × distance) | of which not co-visible |
+| --- | ---: | ---: | ---: |
+| mono | 0 → 0 | 35 → 1 | 35 → 1 |
+| stereo_gs | 0 → 0 | 11 → 0 | 11 → 0 |
+| stereo_rs | 0 → 0 | 10 → 0 | 10 → 0 |
+
+The strict audit was already 0 before the merge, because association had
+merged every same-label pair inside its own distance. The wider suspect list
+is what the run merge clears. The largest runs have 11 members (mono), 12
+(stereo_gs) and 12 (stereo_rs). Their union boxes are large: up to about 14 ×
+16 m nominal on mono. Those boxes are envelopes of inflated section boxes, not
+fixture outlines.
+
+These inventories predate the expanded store vocabulary. They still have only
+2–5 classes, so the "at least 5 work-relevant classes" target needs the
+orchestrator's detector rerun.
 
 #### Verification
 
@@ -163,15 +264,35 @@ Commands run from the ticket worktree with Python 3.13.11 (wall time):
 
 | Command | Time | Result |
 | --- | ---: | --- |
-| `uv run --locked ruff check` | 0.057 s | Passed |
-| `uv run --locked ruff format --check` | 0.070 s | Passed |
-| `uv run --locked pyright` | 37.514 s | 0 errors, 0 warnings |
-| `uv run --locked python -m unittest discover -s tests` | 81.507 s | 185 passed |
+| `uv run --locked ruff check` | 0.07 s | Passed |
+| `uv run --locked ruff format --check` | 0.07 s | Passed |
+| `uv run --locked pyright` | 33 s | 0 errors, 0 warnings |
+| `uv run --locked python -m unittest discover -s tests` | 73 s | 194 passed |
 
-Synthetic tests verified the bounding union, retention of co-visible evidence,
-separation of misaligned and movable objects, and audit counts and histogram.
-The local pinned YOLOE checkpoint's label metadata was inspected without loading
-or running the model. No real video was processed or inventory regenerated. The
-real-walk count of work-relevant classes, residual duplicate count, and whether
-the runs match physical fixtures remain unverified pending the orchestrator's
-rerun and evidence review.
+Synthetic tests in `tests/test_objects.py`, `tests/test_walk_objects.py` and
+`tests/test_remerge_inventory.py` cover:
+
+- the review's diagonal repro: +Z up, (0,0,0)–(2,2,1.5) and
+  (1.75,1.75,0)–(3.75,3.75,1.5) give one run;
+- a diagonal pair about 0.2 m apart, and axis-aligned pairs with +Z and +Y up;
+- a transitive A–B–C chain;
+- two three-section runs across a 1.2 m aisle staying separate;
+- back-to-back faces;
+- inflated boxes forming one run in a line and splitting at an L corner;
+- the `ShelvingRun` contract: one frame counted once, all sightings kept, and
+  rejection of a single-section or mixed-label run;
+- the camera-height scale;
+- the audit, including the serialized `report.json` `duplicate_audit` in the
+  existing end-to-end capture test;
+- end-to-end merges of co-visible sections in capture mode and walk mode;
+- the remerge script.
+
+**Not verified:**
+
+- No detector was run and no real video was processed.
+- Whether the merged real-walk runs match physical shelving is unknown. No
+  evidence was reviewed, and no ground-truth fixture map exists.
+- The 1.4 m camera height is an assumption.
+- With near-square inflated boxes, a two-member run cannot be told apart from
+  two sections facing each other across an aisle. The line test needs at least
+  three members, so some two-member runs may join opposite faces.
