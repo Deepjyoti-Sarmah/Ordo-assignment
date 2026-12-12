@@ -47,6 +47,7 @@ from ordo.walk_sfm import (
     StereoPair,
     build_database,
     camera_to_world,
+    filter_outlier_points,
     map_incremental,
     per_image_reprojection_px,
     refine_with_rigs,
@@ -584,7 +585,9 @@ def _rig_stage(
 ) -> pycolmap.Reconstruction:
     target = work / "sparse_rig"
     if (target / "done.json").is_file():
-        return pycolmap.Reconstruction(str(target))
+        cached = pycolmap.Reconstruction(str(target))
+        filter_outlier_points(cached)  # idempotent; older caches predate it
+        return cached
     copy = work / "rig.db"
     shutil.copyfile(work / "joint.db", copy)
     refined = refine_with_rigs(model, database=copy, stereo=stereo)

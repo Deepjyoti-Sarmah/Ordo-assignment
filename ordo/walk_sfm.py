@@ -312,4 +312,15 @@ def refine_with_rigs(
     options.refine_sensor_from_rig = True
     options.print_summary = False
     pycolmap.bundle_adjustment(refined, options)
+    filter_outlier_points(refined)
     return refined
+
+
+def filter_outlier_points(model: pycolmap.Reconstruction) -> int:
+    """Drop observations with >4 px error, negative depth or <1.5 deg angle.
+
+    These are the incremental mapper's own thresholds. After the rig bundle
+    adjustment a handful of points had diverged (mean error ~1e150 px).
+    Returns the number of observations removed; mutates `model`.
+    """
+    return pycolmap.ObservationManager(model).filter_all_points3D(4.0, 1.5)
