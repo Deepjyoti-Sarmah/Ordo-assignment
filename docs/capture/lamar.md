@@ -46,3 +46,39 @@ uv run --locked --python 3.13 python -m ordo convert-lamar \
 - **Distortion:** none is published (`PINHOLE`), so none is applied. Whether the JPEGs were rectified on export has not been checked.
 - **IMU:** each accelerometer row is paired with the nearest gyroscope row within 2 ms. Both stay in their own sensor axes. The magnetometer is dropped.
 - **Provenance:** `provenance.json` records the source, licence, session ID, camera, options, the list of conversions, G and its spread, and counts.
+- **Gravity:** G is applied only when the p95 spread of world-down across the kept component's poses is ≤ 2°. Otherwise the world axes are left as recorded, and `provenance.json` says so.
+
+## Second session (`hl_2022-01-14-15-38-53-411`): fragmented odometry
+
+This session has the same sensors (4 grey cameras, long-throw depth). Its cameras run at about 15 Hz, and its depth has gaps of up to 2 s. Its trajectory is split into **74 sub-map components** (`components.txt`). Only 1,614 of 3,662 `hetlf` images have a pose in any component, with a 27.9 s gap in the middle. The largest component holds 116 `hetlf` frames and covers 7.0 s. Odometry is only consistent within one component, so the converter keeps the largest one. **The 2022 walk therefore converts to a 4.7 m fragment, not a full walk.** Stitching components needs LaMAR's processed alignment, which these zips do not contain.
+
+## Real runs (2026-12-12, i5-12450H, CPU only, machine shared with other jobs)
+
+```bash
+uv run --locked --python 3.13 python -m ordo convert-lamar --session data/external/lamar/<session> --output .orchestration/lamar-run/<s>
+uv run --locked --python 3.13 python -m ordo map --capture .orchestration/lamar-run/<s> --output .orchestration/lamar-run/<s>-map
+```
+
+| | s2021 (`hl_2021-06-02-13-24-10-499`) | s2022 (`hl_2022-01-14-15-38-53-411`) |
+| --- | --- | --- |
+| Convert runtime | 394 s (wall 397 s, 0.95 GB RSS) | 97 s (wall 98 s, 1.38 GB RSS) |
+| `hetlf` frames / posed / missing | 3,725 / 3,716 / 9 | 3,662 / 116 / 3,546 (other components or no row) |
+| Frames with depth | 844 (of 847 posed depth frames) | 32 (of 35 posed in kept component) |
+| Gravity alignment | applied, p95 spread 0.40° | not applied: p95 spread 12.1° within component 5 |
+| `ordo map` runtime | 182.7 s | 32.7 s |
+| RGB↔depth pairing check | `verified_by_image_check`: offset 0 wins 104/136 | `assumed` (only 3 frames checkable); cloud left uncoloured |
+| Floor | supported, 0.34° from +Y; camera median 1.90 m above it | unsupported (world not gravity-aligned; plan labelled NOT floor-aligned) |
+| Cloud (≥2 views, 1 cm) | 2,276,238 voxels | 75,325 voxels (16 fused frames) |
+| Path length | 121.6 m | 4.75 m (7 s fragment) |
+| Start–end gap | 0.064 m | 1.10 m (fragment; not a loop) |
+
+s2021's top-down view shows a coherent corridor with side rooms, and the walk ends next to its start. The 6 cm gap is between the first and last positions. Return to the same spot is not independently verified, so this is not a drift measurement. The pairing check passing on reprojected depth is evidence that the composition order and the depth LUT/extrinsic handling are right. A wrong extrinsic would decorrelate depth edges from image edges.
+
+## Not verified
+
+- Whether the grey JPEGs are already undistorted (the model is plain PINHOLE).
+- The sign of `rigs.txt` for the `depth` sensor beyond the pairing check above. There is no independent target.
+- Pose accuracy. The trajectories are device odometry used as recorded.
+- Cross-session alignment. The sessions are not in a common frame.
+- IMU units and axes beyond the accelerometer magnitude (≈9.8 m/s² at rest).
+- `ordo map`'s ledger lists only frames with a pose or depth, so its `pose_coverage` of 1.0 excludes frames whose pose is missing. Use `frames.csv` or `provenance.json` counts for true coverage.
