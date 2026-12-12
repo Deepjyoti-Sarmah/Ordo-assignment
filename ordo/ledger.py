@@ -45,13 +45,13 @@ def build_ledger(
     """
     records: list[JsonValue] = []
     for frame_id in index.frame_ids:
-        pose = index.poses.get(frame_id)
+        pose = index.track.poses.get(frame_id)
         depth = index.depth_paths.get(frame_id)
         confidence = index.confidence_paths.get(frame_id)
         k_image = (
             pose.image_intrinsics
             if pose and pose.image_intrinsics
-            else index.shared_calibration
+            else index.track.shared_calibration
         )
         rgb = rgb_samples.get(frame_id)
         record: dict[str, JsonValue] = {
@@ -83,7 +83,7 @@ def build_ledger(
         }
         records.append(record)
     ids = index.frame_ids
-    posed = [frame_id in index.poses for frame_id in ids]
+    posed = [frame_id in index.track.poses for frame_id in ids]
     run, longest_run = 0, 0
     longest_span: tuple[FrameId | None, FrameId | None] | None = None
     longest_span_s: float | None = None
@@ -98,7 +98,7 @@ def build_ledger(
         before, after = longest_span
         assert before is not None and after is not None
         longest_span_s = (
-            index.poses[after].timestamp_s - index.poses[before].timestamp_s
+            index.track.poses[after].timestamp_s - index.track.poses[before].timestamp_s
         )
     return {
         "transform": "camera_to_world, row-major 4x4, column vectors (world = T @ camera)",

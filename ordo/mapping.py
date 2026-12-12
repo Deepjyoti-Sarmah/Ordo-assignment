@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 
 from ordo.capture import (
     CALIBRATION_IMAGE_SIZE,
+    CALIBRATION_SIZE_FILE,
     CaptureError,
     CaptureIndex,
     FrameId,
@@ -72,7 +73,9 @@ def map_capture(
         raise CaptureError("frame stride must be ≥1 and min confidence 0–2")
     started = time.perf_counter()
     index = index_capture(capture)
-    usable = [f for f in index.frame_ids if f in index.poses and f in index.depth_paths]
+    usable = [
+        f for f in index.frame_ids if f in index.track.poses and f in index.depth_paths
+    ]
     if not usable:
         raise CaptureError(f"{capture}: no frame has both pose and depth")
     depth_rows, depth_cols = read_observation(index, usable[0]).depth_m.shape
@@ -80,7 +83,15 @@ def map_capture(
     fuse_ids = usable[:: options.frame_stride]
     video_path = capture / "rgb.mp4"
     video = probe_video(video_path) if video_path.exists() else None
-    image_size = (video.width, video.height) if video else CALIBRATION_IMAGE_SIZE
+    # A converter's declared K domain wins; Stray Scanner states none, and its
+    # K refers to the recorded RGB stream.
+    declared_size = index.track.declared_calibration_size
+    if declared_size is not None:
+        image_size, image_size_source = declared_size, CALIBRATION_SIZE_FILE
+    elif video is not None:
+        image_size, image_size_source = (video.width, video.height), "rgb.mp4 stream"
+    else:
+        image_size, image_size_source = CALIBRATION_IMAGE_SIZE, "assumed 1920x1440"
     pairing, rgb_by_frame, rgb_samples = _pair_rgb(
         index,
         video,
@@ -132,9 +143,10 @@ def map_capture(
             f"{capture}: no voxels survive the depth/confidence/support filters"
         )
 
-    posed = sorted(index.poses)
+    posed = sorted(index.track.poses)
     centres: NDArray[np.float64] = np.array(
-        [index.poses[f].camera_to_world.translation_m for f in posed], dtype=np.float64
+        [index.track.poses[f].camera_to_world.translation_m for f in posed],
+        dtype=np.float64,
     )
     floor = fit_floor(cloud.xyz_m, centres, declared_up=_DECLARED_UP)
     if floor.floor is not None:
@@ -188,13 +200,13 @@ def map_capture(
         elapsed = time.perf_counter() - started
         report: dict[str, JsonValue] = {
             "capture": capture.name,
-            "export_format": index.export_format,
+            "export_format": index.track.export_format,
             "units": "metres",
             "frame": "native capture world (ARKit), camera_to_world poses as recorded",
             "options": asdict(options),
             "frames": {
                 "total": len(index.frame_ids),
-                "posed": len(index.poses),
+                "posed": len(index.track.poses),
                 "with_depth": len(index.depth_paths),
                 "usable_pose_and_depth": len(usable),
                 "considered_for_fusion": len(fuse_ids),
@@ -241,7 +253,7 @@ def map_capture(
             },
             "calibration": {
                 "image_size_px": list(image_size),
-                "image_size_source": "rgb.mp4 stream" if video else "assumed 1920x1440",
+                "image_size_source": image_size_source,
                 "depth_size_px": list(depth_size),
                 "distortion": "not applied",
             },
@@ -420,7 +432,7 @@ def _write_trajectory(
             ]
         )
         for frame_id in posed:
-            pose = index.poses[frame_id]
+            pose = index.track.poses[frame_id]
             t = pose.camera_to_world.translation_m
             height = sum(a * b for a, b in zip(t, up, strict=True)) - floor_offset_m
             writer.writerow(
