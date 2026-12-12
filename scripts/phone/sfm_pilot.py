@@ -22,6 +22,23 @@ def run(command: list[str], *, stage: str) -> subprocess.CompletedProcess[str]:
         raise RuntimeError(f"{stage} failed: {detail}") from error
 
 
+def _require_private_output(parser: argparse.ArgumentParser, output: Path) -> None:
+    """Reject output inside this checkout unless Git ignores the resolved path."""
+    repository = Path(__file__).resolve().parents[2]
+    try:
+        output.relative_to(repository)
+    except ValueError:
+        return
+    result = subprocess.run(
+        ["git", "-C", str(repository), "check-ignore", "--quiet", "--no-index", "--", str(output)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        parser.error(f"output is inside the checkout but not Git-ignored: {output}; use an ignored directory or an external path")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
@@ -37,6 +54,7 @@ def main() -> int:
         parser.error(f"interval must be finite and positive; max-frames must be 2..{MAX_FRAMES}")
     if root == video.parent or root in video.parents:
         parser.error("output directory must not contain the input video")
+    _require_private_output(parser, root)
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         parser.error(f"output must be an empty directory: {root}")
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")

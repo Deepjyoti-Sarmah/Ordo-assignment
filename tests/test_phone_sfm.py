@@ -36,6 +36,30 @@ class PhoneSfmCliTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(sentinel.read_text(), "keep")
 
+    def test_unignored_checkout_output_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            video = root / "input.mp4"
+            video.touch()
+            output = ROOT / "unignored-smoke-output"
+            result = self.invoke(video, output)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not Git-ignored", result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_symlink_to_unignored_checkout_output_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            video = root / "input.mp4"
+            video.touch()
+            target = ROOT / "unignored-symlink-target"
+            link = root / "output-link"
+            link.symlink_to(target, target_is_directory=True)
+            result = self.invoke(video, link)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not Git-ignored", result.stderr)
+            self.assertFalse(target.exists())
+
     def test_video_inside_output_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "output"
