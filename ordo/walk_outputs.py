@@ -19,6 +19,7 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -116,15 +117,18 @@ def read_inventory(directory: Path) -> tuple[ObjectInstance, ...]:
     """Load Object Instances from ``inventory.json`` in an objects output dir."""
     path = directory / "inventory.json"
     data = _load_json(path)
-    if isinstance(data, dict):
-        data = _first(data, ("instances", "objects"), path=path, what="instances")
-    if not isinstance(data, list):
+    top = _as_object(data)
+    if top is not None:
+        data = _first(top, ("instances", "objects"), path=path, what="instances")
+    items = _as_list(data)
+    if items is None:
         raise WalkOutputError(f"{path}: expected a list of instances")
     instances: list[ObjectInstance] = []
     seen: set[str] = set()
-    for index, raw in enumerate(data):
+    for index, item in enumerate(items):
         context = f"{path}: instance {index}"
-        if not isinstance(raw, dict):
+        raw = _as_object(item)
+        if raw is None:
             raise WalkOutputError(f"{context}: expected an object")
         instance_id = str(_first(raw, ("instance_id", "id"), path=context))
         if instance_id in seen:
@@ -252,18 +256,21 @@ def _read_trajectory(directory: Path) -> tuple[tuple[CameraFrame, ...], bool]:
     if json_path.is_file():
         data = _load_json(json_path)
         shared: object = None
-        if isinstance(data, dict):
-            shared = data.get("intrinsics")
+        top = _as_object(data)
+        if top is not None:
+            shared = top.get("intrinsics")
             data = _first(
-                data, ("frames", "poses", "trajectory"), path=json_path, what="frames"
+                top, ("frames", "poses", "trajectory"), path=json_path, what="frames"
             )
-        if not isinstance(data, list):
+        items = _as_list(data)
+        if items is None:
             raise WalkOutputError(f"{json_path}: expected a list of frames")
         frames: list[CameraFrame] = []
         defaulted = False
-        for index, raw in enumerate(data):
+        for index, item in enumerate(items):
             context = f"{json_path}: frame {index}"
-            if not isinstance(raw, dict):
+            raw = _as_object(item)
+            if raw is None:
                 raise WalkOutputError(f"{context}: expected an object")
             frame_id = _frame_id(
                 _first(raw, ("frame_id", "frame", "id"), path=context), context=context
@@ -311,8 +318,9 @@ def _pose(raw: dict[str, object], *, context: str) -> NDArray[np.float64]:
     matrix = np.eye(4)
     if "camera_to_world" in raw:
         value = raw["camera_to_world"]
-        if isinstance(value, dict):
-            return _pose(value, context=context)
+        nested = _as_object(value)
+        if nested is not None:
+            return _pose(nested, context=context)
         matrix = _matrix(value, rows=4, context=context)
         if not np.allclose(matrix[3], (0, 0, 0, 1)):
             raise WalkOutputError(
@@ -346,9 +354,10 @@ def _pose(raw: dict[str, object], *, context: str) -> NDArray[np.float64]:
 
 
 def _quaternion_matrix(value: object, *, context: str) -> NDArray[np.float64]:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:  # pyright: ignore[reportUnknownArgumentType]
+    items = _as_list(value)
+    if items is None or len(items) != 4:
         raise WalkOutputError(f"{context}: expected quaternion qx, qy, qz, qw")
-    a, b, c, d = (_number(v, context=context) for v in value)  # pyright: ignore[reportUnknownVariableType]
+    a, b, c, d = (_number(v, context=context) for v in items)
     length = math.hypot(a, b, c, d)
     if abs(length - 1.0) > 1e-3:
         raise WalkOutputError(f"{context}: expected a unit quaternion")
@@ -366,10 +375,11 @@ def _camera(value: object, *, context: str) -> PinholeCamera:
     if value is None:
         fx, fy, cx, cy, width, height = _DEFAULT_INTRINSICS
         return PinholeCamera(fx=fx, fy=fy, cx=cx, cy=cy, width=width, height=height)
-    if not isinstance(value, dict):
+    table = _as_object(value)
+    if table is None:
         raise WalkOutputError(f"{context}: intrinsics must be an object")
     fields = {
-        key: _number(value.get(key), context=f"{context} intrinsics {key}")  # pyright: ignore[reportUnknownMemberType]
+        key: _number(table.get(key), context=f"{context} intrinsics {key}")
         for key in ("fx", "fy", "cx", "cy", "width", "height")
     }
     if min(fields.values()) <= 0:
@@ -385,9 +395,9 @@ def _camera(value: object, *, context: str) -> PinholeCamera:
 
 
 def _half_extent(raw: dict[str, object], *, context: str) -> float:
-    box = next((raw[k] for k in ("aabb_m", "aabb") if k in raw), None)
-    if isinstance(box, dict):
-        low, high = box.get("min"), box.get("max")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    box = _as_object(next((raw[k] for k in ("aabb_m", "aabb") if k in raw), None))
+    if box is not None:
+        low, high = box.get("min"), box.get("max")
     else:
         low, high = raw.get("aabb_min_m"), raw.get("aabb_max_m")
     if low is None or high is None:
@@ -402,16 +412,18 @@ def _half_extent(raw: dict[str, object], *, context: str) -> float:
 
 
 def _evidence_path(item: object, *, context: str) -> str:
-    if isinstance(item, dict):
-        item = item.get("path")  # pyright: ignore[reportUnknownMemberType]
+    table = _as_object(item)
+    if table is not None:
+        item = table.get("path")
     if not isinstance(item, str) or not item:
         raise WalkOutputError(f"{context}: evidence entries must be paths")
     return item
 
 
 def _frame_id(value: object, *, context: str) -> FrameId:
-    if isinstance(value, dict):
-        value = value.get("frame_id")  # pyright: ignore[reportUnknownMemberType]
+    table = _as_object(value)
+    if table is not None:
+        value = table.get("frame_id")
     if isinstance(value, bool):
         raise WalkOutputError(f"{context}: invalid frame id {value!r}")
     if isinstance(value, int):
@@ -422,12 +434,12 @@ def _frame_id(value: object, *, context: str) -> FrameId:
 
 
 def _list(raw: dict[str, object], keys: tuple[str, ...]) -> list[object]:
-    value = next((raw[k] for k in keys if k in raw), [])
-    return list(value) if isinstance(value, (list, tuple)) else []  # pyright: ignore[reportUnknownArgumentType]
+    value: object = next((raw[k] for k in keys if k in raw), None)
+    return _as_list(value) or []
 
 
 def _first(
-    raw: dict[str, object] | dict[object, object],
+    raw: dict[str, object],
     keys: tuple[str, ...],
     *,
     path: object,
@@ -443,7 +455,9 @@ def _number(value: object, *, context: str) -> float:
     if isinstance(value, bool):
         raise WalkOutputError(f"{context}: expected a number")
     try:
-        number = float(value)  # pyright: ignore[reportArgumentType]
+        if not isinstance(value, (int, float, str)):
+            raise TypeError(type(value).__name__)
+        number = float(value)
     except (TypeError, ValueError) as exc:
         raise WalkOutputError(f"{context}: expected a number, got {value!r}") from exc
     if not math.isfinite(number):
@@ -452,20 +466,23 @@ def _number(value: object, *, context: str) -> float:
 
 
 def _vector(value: object, *, context: str) -> tuple[float, float, float]:
-    if not isinstance(value, (list, tuple)) or len(value) != 3:  # pyright: ignore[reportUnknownArgumentType]
+    items = _as_list(value)
+    if items is None or len(items) != 3:
         raise WalkOutputError(f"{context}: expected an XYZ triple in metres")
-    x, y, z = (_number(v, context=context) for v in value)  # pyright: ignore[reportUnknownVariableType]
+    x, y, z = (_number(v, context=context) for v in items)
     return (x, y, z)
 
 
 def _matrix(value: object, *, rows: int, context: str) -> NDArray[np.float64]:
-    if not isinstance(value, (list, tuple)) or len(value) != rows:  # pyright: ignore[reportUnknownArgumentType]
+    items = _as_list(value)
+    if items is None or len(items) != rows:
         raise WalkOutputError(f"{context}: expected a {rows}x{rows} matrix")
     out = np.empty((rows, rows))
-    for i, row in enumerate(value):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-        if not isinstance(row, (list, tuple)) or len(row) != rows:  # pyright: ignore[reportUnknownArgumentType]
+    for i, item in enumerate(items):
+        row = _as_list(item)
+        if row is None or len(row) != rows:
             raise WalkOutputError(f"{context}: expected a {rows}x{rows} matrix")
-        out[i] = [_number(v, context=context) for v in row]  # pyright: ignore[reportUnknownVariableType]
+        out[i] = [_number(v, context=context) for v in row]
     return out
 
 
@@ -475,3 +492,17 @@ def _load_json(path: Path) -> object:
     except (OSError, ValueError) as exc:
         raise WalkOutputError(f"{path}: {exc}") from exc
     return data
+
+
+def _as_object(value: object) -> dict[str, object] | None:
+    """Narrow decoded JSON to an object with string keys, else None."""
+    if not isinstance(value, dict):
+        return None
+    return {str(k): v for k, v in cast(dict[object, object], value).items()}
+
+
+def _as_list(value: object) -> list[object] | None:
+    """Narrow decoded JSON to a list of unknown values, else None."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    return list(cast(list[object], value))

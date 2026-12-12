@@ -13,6 +13,7 @@ dev = [
     "jsonschema>=4.26.0",
     "pyright>=1.1.408,<2",
     "ruff>=0.15,<1",
+    "scipy-stubs>=1.16",
 ]
 
 [tool.ruff]

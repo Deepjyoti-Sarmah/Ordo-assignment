@@ -180,6 +180,16 @@ def register_clouds(
     )
 
 
+def nearest(
+    tree: cKDTree, points: Points, *, max_distance_m: float
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """Nearest neighbour distance (inf when beyond the gate) and index per point."""
+    distance, index = tree.query(
+        points, distance_upper_bound=max_distance_m, workers=-1
+    )
+    return np.asarray(distance, dtype=np.float64), np.asarray(index, dtype=np.int64)
+
+
 def apply(transform: Transform, points: Points) -> Points:
     """Return a new (N, 3) array ``R @ p + t`` for each row of ``points``."""
     return points @ transform[:3, :3].T + transform[:3, 3]
@@ -300,7 +310,8 @@ def _vertical_offset(source: Points, target: Points) -> float:
 
 
 def _normals(points: Points, tree: cKDTree) -> Points:
-    _, neighbours = tree.query(points, k=min(12, len(points)))
+    _, raw = tree.query(points, k=min(12, len(points)), workers=-1)
+    neighbours = np.asarray(raw, dtype=np.int64)
     local = points[neighbours] - points[neighbours].mean(axis=1, keepdims=True)
     covariance = np.einsum("nki,nkj->nij", local, local)
     _, vectors = np.linalg.eigh(covariance)
@@ -324,16 +335,18 @@ def _icp(
     for gate in schedule:
         for _ in range(30):
             moved = apply(transform, source)
-            distance, index = tree.query(
-                moved, distance_upper_bound=gate, workers=-1
-            )
+            distance, index = nearest(tree, moved, max_distance_m=gate)
             valid = np.isfinite(distance)
             if valid.sum() < 6:
                 break
             p, q, n = moved[valid], target[index[valid]], normals[index[valid]]
-            a = np.column_stack([np.cross(p, n), n])
-            b = np.einsum("ij,ij->i", q - p, n)
-            update, *_ = np.linalg.lstsq(a, b, rcond=None)
+            a: NDArray[np.float64] = np.column_stack([np.cross(p, n), n])
+            b: NDArray[np.float64] = np.einsum("ij,ij->i", q - p, n)
+            update: NDArray[np.float64] = np.linalg.solve(
+                # Tiny damping keeps degenerate (e.g. single-plane) overlaps solvable.
+                a.T @ a + 1e-9 * np.eye(6),
+                a.T @ b,
+            )
             step = _small_motion(update)
             transform = step @ transform
             if np.linalg.norm(update[:3]) < 1e-5 and np.linalg.norm(update[3:]) < 1e-5:
@@ -361,8 +374,8 @@ def _small_motion(update: NDArray[np.float64]) -> Transform:
 def _fitness(
     source: Points, tree: cKDTree, transform: Transform
 ) -> tuple[float, float]:
-    distance, _ = tree.query(
-        apply(transform, source), distance_upper_bound=_FITNESS_GATE_M
+    distance, _ = nearest(
+        tree, apply(transform, source), max_distance_m=_FITNESS_GATE_M
     )
     inliers = distance[np.isfinite(distance)]
     if len(inliers) == 0:
@@ -380,9 +393,9 @@ def _point_to_plane_rms(
 def _point_to_plane(
     moved: Points, tree: cKDTree, normals: Points, *, gate_m: float
 ) -> NDArray[np.float64]:
-    distance, index = tree.query(moved, distance_upper_bound=gate_m)
+    distance, index = nearest(tree, moved, max_distance_m=gate_m)
     valid = np.isfinite(distance)
-    target = tree.data[index[valid]]
+    target = np.asarray(tree.data, dtype=np.float64)[index[valid]]
     return np.abs(np.einsum("ij,ij->i", moved[valid] - target, normals[index[valid]]))
 
 

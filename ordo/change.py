@@ -10,7 +10,7 @@ import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -22,6 +22,7 @@ from ordo.registration import (
     Registration,
     apply,
     estimate_up,
+    nearest,
     register_clouds,
     voxel_downsample,
 )
@@ -67,6 +68,13 @@ class ChangeThresholds:
 
 
 THRESHOLDS = ChangeThresholds()
+
+_GEOMETRY_METHOD = (
+    "Voxels occupied in one aligned walk with no point of the other walk within "
+    "1.5 voxels, kept only where the other walk saw through that voxel in >= "
+    "min_free_frames frames (mutually observed space), grouped by "
+    "26-connectivity."
+)
 
 
 class ChangeInputError(ValueError):
@@ -146,6 +154,14 @@ def detect_changes(
     summary: dict[str, int] = {}
     for change in changes:
         summary[change.status] = summary.get(change.status, 0) + 1
+    record = _registration_record(registration, passed=registration_ok) | {
+        "estimated_up": {
+            "walk1": up1.round(4).tolist(),
+            "walk2": up2.round(4).tolist(),
+            "method": "dominant surface-normal axis with least camera-path "
+            "variance, signed floor-to-camera; fitted per walk, not assumed",
+        }
+    }
     report: dict[str, object] = {
         "schema": "ordo.change_report.v1",
         "frames": "positions are metres in walk 1 native world unless 'native'",
@@ -167,29 +183,24 @@ def detect_changes(
         },
         "adapter_assumptions": list(ADAPTER_ASSUMPTIONS),
         "thresholds": asdict(t),
-        "registration": _registration_record(registration, passed=registration_ok)
-        | {
-            "estimated_up": {
-                "walk1": up1.round(4).tolist(),
-                "walk2": up2.round(4).tolist(),
-                "method": "dominant surface-normal axis with least camera-path "
-                "variance, signed floor-to-camera; fitted per walk, not assumed",
-            }
-        },
+        "registration": record,
         "summary": summary,
         "objects": [asdict(change) for change in changes],
         "geometry_changes": {
             "voxel_m": t.voxel_m,
-            "method": (
-                "Voxels occupied in one aligned walk with no point of the other "
-                "walk within 1.5 voxels, kept only where the other walk saw "
-                "through that voxel in >= min_free_frames frames (mutually "
-                "observed space), grouped by 26-connectivity."
-            ),
+            "method": _GEOMETRY_METHOD,
             "clusters": clusters,
         },
     }
-    _write_report(output, report)
+    markdown = _markdown(
+        record=record,
+        registration=registration,
+        summary=summary,
+        changes=changes,
+        clusters=clusters,
+        geometry_method=_GEOMETRY_METHOD,
+    )
+    _write_report(output, report, markdown=markdown)
     return report
 
 
@@ -251,13 +262,16 @@ def _object_changes(
     t = THRESHOLDS
     uncertainty = registration.uncertainty_cm
     threshold = max(t.move_k * uncertainty, t.min_move_cm)
-    centroids1 = np.array([i.centroid_m for i in inventory1]).reshape(-1, 3)
+    centroids1: NDArray[np.float64] = np.array(
+        [i.centroid_m for i in inventory1], dtype=np.float64
+    ).reshape(-1, 3)
     native2 = np.array([i.centroid_m for i in inventory2]).reshape(-1, 3)
     centroids2 = apply(transform, native2)
     pairs = _match(inventory1, inventory2, centroids1, centroids2)
     changes: list[ObjectChange] = []
     for i, j in pairs:
-        displacement = float(np.linalg.norm(centroids2[j] - centroids1[i])) * 100
+        offset: NDArray[np.float64] = centroids2[j] - centroids1[i]
+        displacement = float(np.linalg.norm(offset)) * 100
         if not registration_ok:
             status: ObjectStatus = "inconclusive"
             reason = "registration failed its gate; displacement not interpretable"
@@ -421,10 +435,10 @@ def _geometry_changes(
         return []
     radius = 1.5 * t.voxel_m
     only1 = voxels1[
-        ~np.isfinite(cKDTree(voxels2).query(voxels1, distance_upper_bound=radius)[0])
+        ~np.isfinite(nearest(cKDTree(voxels2), voxels1, max_distance_m=radius)[0])
     ]
     only2 = voxels2[
-        ~np.isfinite(cKDTree(voxels1).query(voxels2, distance_upper_bound=radius)[0])
+        ~np.isfinite(nearest(cKDTree(voxels1), voxels2, max_distance_m=radius)[0])
     ]
     # Tolerance of 2 voxels so the surface itself is not counted as free.
     free2, occupied2 = vis2.counts(apply(inverse, only1), tolerance_m=2 * t.voxel_m)
@@ -466,7 +480,7 @@ def _clusters(points: NDArray[np.float64], kind: str) -> list[dict[str, object]]
     return out
 
 
-def _write_report(output: Path, report: dict[str, object]) -> None:
+def _write_report(output: Path, report: dict[str, object], *, markdown: str) -> None:
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output) as staging:
         json_path = Path(staging) / "change_report.json"
@@ -475,7 +489,7 @@ def _write_report(output: Path, report: dict[str, object]) -> None:
             json.dumps(_json_safe(report), indent=2, allow_nan=False) + "\n",
             encoding="utf-8",
         )
-        md_path.write_text(_markdown(report), encoding="utf-8")
+        md_path.write_text(markdown, encoding="utf-8")
         json_path.replace(output / json_path.name)
         md_path.replace(output / md_path.name)
 
@@ -485,15 +499,22 @@ def _json_safe(value: object) -> object:
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
-        return {str(k): _json_safe(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType]
+        items = cast(dict[object, object], value)
+        return {str(k): _json_safe(v) for k, v in items.items()}
     if isinstance(value, (list, tuple)):
-        return [_json_safe(v) for v in value]  # pyright: ignore[reportUnknownVariableType]
+        return [_json_safe(v) for v in cast(list[object], value)]
     return value
 
 
-def _markdown(report: dict[str, object]) -> str:
-    reg = report["registration"]
-    assert isinstance(reg, dict)
+def _markdown(
+    *,
+    record: dict[str, object],
+    registration: Registration,
+    summary: dict[str, int],
+    changes: list[ObjectChange],
+    clusters: list[dict[str, object]],
+    geometry_method: str,
+) -> str:
     lines = [
         "# Change report: walk 2 vs walk 1",
         "",
@@ -502,89 +523,79 @@ def _markdown(report: dict[str, object]) -> str:
         "",
         "## Registration",
         "",
-        f"- Status: **{reg['status']}**",
-        f"- Yaw {reg['yaw_deg']} deg, translation {reg['translation_m']} m",
-        f"- Fitness {reg['fitness']}, inlier RMSE {reg['inlier_rmse_cm']} cm, "
-        f"point-to-plane RMSE {reg['point_to_plane_rmse_cm']} cm",
-        f"- Registration uncertainty: **{reg['uncertainty_cm']} cm** "
-        f"({reg['uncertainty_definition']})",
+        f"- Status: **{record['status']}**",
+        f"- Estimated up vectors: {record['estimated_up']}",
+        f"- Yaw about gravity {record['yaw_deg']} deg; walk2-to-walk1 transform "
+        f"{record['transform_walk2_to_walk1']}",
+        f"- Fitness {record['fitness']}, inlier RMSE {record['inlier_rmse_cm']} cm, "
+        f"point-to-plane RMSE {record['point_to_plane_rmse_cm']} cm",
+        f"- Registration uncertainty: **{_fmt(registration.uncertainty_cm)} cm** "
+        f"({record['uncertainty_definition']})",
         "",
-        "| held-out fold | points | median cm | RMS cm | p90 cm | transform disagreement cm |",
+        "| held-out fold | points | median cm | RMS cm | p90 cm | "
+        "transform disagreement cm |",
         "|---|---|---|---|---|---|",
     ]
-    held = reg["held_out"]
-    assert isinstance(held, dict)
-    folds = held["folds"]
-    assert isinstance(folds, list)
-    for fold in folds:
-        assert isinstance(fold, dict)
+    for fold in registration.folds:
         lines.append(
-            f"| fit parity {fold['fit_parity']} | {fold['held_out_points']} | "
-            f"{_fmt(fold['median_cm'])} | {_fmt(fold['rms_cm'])} | {_fmt(fold['p90_cm'])} | "
-            f"{_fmt(fold['transform_disagreement_cm'])} |"
+            f"| fit parity {fold.fit_parity} | {fold.held_out_points} | "
+            f"{_fmt(fold.median_cm)} | {_fmt(fold.rms_cm)} | {_fmt(fold.p90_cm)} | "
+            f"{_fmt(fold.transform_disagreement_cm)} |"
         )
     lines += [
         "",
         "## Thresholds (frozen)",
         "",
         "```json",
-        json.dumps(report["thresholds"], indent=2),
+        json.dumps(asdict(THRESHOLDS), indent=2),
         "```",
         "",
         "## Objects",
         "",
-        f"Summary: {json.dumps(report['summary'])}",
+        f"Summary: {json.dumps(summary)}",
         "",
-        "| status | class | walk 1 id | walk 2 id | displacement cm | threshold cm | reason |",
+        "| status | class | walk 1 id | walk 2 id | displacement cm | "
+        "threshold cm | reason |",
         "|---|---|---|---|---|---|---|",
     ]
-    objects = report["objects"]
-    assert isinstance(objects, list)
-    for change in objects:
-        assert isinstance(change, dict)
-        w1, w2 = change["walk1"], change["walk2"]
+    for change in changes:
+        w1 = change.walk1["instance_id"] if change.walk1 else "-"
+        w2 = change.walk2["instance_id"] if change.walk2 else "-"
         lines.append(
-            f"| {change['status']} | {change['class_name']} | "
-            f"{w1['instance_id'] if isinstance(w1, dict) else '-'} | "
-            f"{w2['instance_id'] if isinstance(w2, dict) else '-'} | "
-            f"{_fmt(change['displacement_cm'])} | {_fmt(change['threshold_cm'])} | "
-            f"{change['reason']} |"
+            f"| {change.status} | {change.class_name} | {w1} | {w2} | "
+            f"{_fmt(change.displacement_cm)} | {_fmt(change.threshold_cm)} | "
+            f"{change.reason} |"
         )
     lines += ["", "### Evidence", ""]
-    for change in objects:
-        assert isinstance(change, dict)
-        if change["status"] == "unchanged":
+    for change in changes:
+        if change.status == "unchanged":
             continue
-        lines.append(f"- **{change['status']}** {change['class_name']}")
-        for walk in ("walk1", "walk2"):
-            record = change[walk]
-            if isinstance(record, dict):
+        lines.append(f"- **{change.status}** {change.class_name}")
+        for walk, instance in (("walk1", change.walk1), ("walk2", change.walk2)):
+            if instance is not None:
                 lines.append(
-                    f"  - {walk}: `{record['instance_id']}` at {record['centroid_m']} m; "
-                    f"frames {record['frame_ids']}; evidence {record['evidence_frames']}"
+                    f"  - {walk}: `{instance['instance_id']}` at "
+                    f"{instance['centroid_m']} m; frames {instance['frame_ids']}; "
+                    f"evidence {instance['evidence_frames']}"
                 )
-        other = change["observed_by_other_walk_frame_ids"]
-        if isinstance(other, (list, tuple)) and other:
+        if change.observed_by_other_walk_frame_ids:
             lines.append(
-                f"  - other walk's frames observing the location: {list(other)[:10]}"
-            )  # pyright: ignore[reportUnknownArgumentType]
-    geometry = report["geometry_changes"]
-    assert isinstance(geometry, dict)
-    clusters = geometry["clusters"]
-    assert isinstance(clusters, list)
+                "  - other walk's frames observing the location: "
+                f"{list(change.observed_by_other_walk_frame_ids[:10])}"
+            )
     lines += [
         "",
         "## Geometry changes (mutually observed space)",
         "",
-        str(geometry["method"]),
+        geometry_method,
         "",
         "| kind | voxels | volume m3 | centroid m |",
         "|---|---|---|---|",
     ]
     for cluster in clusters:
-        assert isinstance(cluster, dict)
         lines.append(
-            f"| {cluster['kind']} | {cluster['voxels']} | {cluster['volume_m3']} | {cluster['centroid_m']} |"
+            f"| {cluster['kind']} | {cluster['voxels']} | {cluster['volume_m3']} | "
+            f"{cluster['centroid_m']} |"
         )
     return "\n".join(lines) + "\n"
 
