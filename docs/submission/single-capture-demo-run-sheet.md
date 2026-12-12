@@ -16,7 +16,7 @@
 
 **1:35–2:25 — Show the separate synthetic fixture.** Load `dataset/example/scene.json` in the local viewer if available. Point out that its path is illustrative and it has zero objects; it demonstrates manifest compatibility only. For clickable interaction, use the viewer's separate startup demo, whose marker/evidence are synthetic; do not imply the committed fixture contains that marker. Do not associate either synthetic example with the sample cloud or present either as a real observation.
 
-**2:25–3:25 — Reproducibility checks.** Run the commands below from the repository root. Identify that schema validation uses the installed `jsonschema` package; the scene loader and unit tests use Python stdlib. Report actual output/exit status. These validate the committed synthetic manifest contract and path guards, not reconstruction quality or private capture contents.
+**2:25–3:25 — Reproducibility checks.** Run the commands below from the repository root. Identify that schema validation and the dataset test suite require the installed `jsonschema` package; the scene loader itself uses Python stdlib. Report actual output/exit status. These validate the committed synthetic manifest contract and path guards, not reconstruction quality or private capture contents.
 
 **3:25–4:10 — Evidence gaps and close.** State plainly: independent tape measurements/scale checks unavailable; second walk and revisit evidence unavailable; real object inventory and change analysis unavailable; RGB-to-frame pairing unverified. The single-capture output remains inconclusive/unaccepted. Do not claim assignment completion. End with the exact next evidence needed, without publishing private input.
 

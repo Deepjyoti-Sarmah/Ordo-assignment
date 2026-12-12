@@ -1,8 +1,7 @@
 """Eager, dependency-free reader for viewer-compatible scene manifests.
 
 Coordinates remain in the declared axis convention; the loader never converts axes.
-Evidence frame IDs follow JSON Schema's mathematical integer semantics, so integral
-JSON floats such as 7.0 are accepted and narrowed to Python int in ``Evidence``.
+Frame IDs are exact JSON integers from 0 through JavaScript's maximum safe integer.
 """
 from __future__ import annotations
 
@@ -14,6 +13,13 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
 Vector3 = tuple[float, float, float]
+
+
+class _ExactJsonFloat(str):
+    """Retain decimal/exponent tokens instead of converting them to binary floats."""
+
+
+MAX_FRAME_ID = 9_007_199_254_740_991
 
 
 class SceneValidationError(ValueError):
@@ -49,7 +55,7 @@ def _vector(value: object, where: str) -> Vector3:
         raise SceneValidationError(f"{where} must be a finite three-number vector")
     result: list[float] = []
     for index, number in enumerate(value):
-        if type(number) not in (int, float):
+        if type(number) not in (int, float, _ExactJsonFloat):
             raise SceneValidationError(f"{where}[{index}] must be a finite number")
         try:
             converted = float(number)
@@ -67,15 +73,24 @@ def _safe_asset(root: Path, value: object, where: str) -> str:
     # Manifest references are local paths, not network URLs or platform-specific paths.
     if re.match(r"^[A-Za-z]:", value):
         raise SceneValidationError(f"{where} must be a local relative path, not drive-qualified")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+    except ValueError as error:
+        raise SceneValidationError(f"{where} is not a valid local relative path: {error}") from error
     if parsed.scheme or parsed.netloc or value.startswith("//"):
-        raise SceneValidationError(f"{where} must not be a URL")
+        raise SceneValidationError(f"{where} must not be a URL/local relative path")
     if "\\" in value or PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute():
         raise SceneValidationError(f"{where} must be a local relative path")
     if any(part == ".." for part in PurePosixPath(value).parts):
         raise SceneValidationError(f"{where} escapes dataset directory")
     root_resolved = root.resolve()
-    candidate = (root_resolved / value).resolve()
+    try:
+        unresolved = root_resolved / value
+        if unresolved.is_symlink() and unresolved.resolve(strict=False) == unresolved:
+            raise RuntimeError("link resolves to itself")
+        candidate = unresolved.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SceneValidationError(f"{where} cannot be resolved safely (invalid or cyclic link): {error}") from error
     try:
         candidate.relative_to(root_resolved)
     except ValueError as error:
@@ -85,7 +100,7 @@ def _safe_asset(root: Path, value: object, where: str) -> str:
 
 def load_scene(path: Path) -> Scene:
     """Eagerly decode and validate the full manifest; referenced images are not opened."""
-    data: object = json.loads(path.read_text(encoding="utf-8"))
+    data: object = json.loads(path.read_text(encoding="utf-8"), parse_float=_ExactJsonFloat, parse_constant=_ExactJsonFloat)
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
         raise SceneValidationError("manifest requires integer version=1")
     if not isinstance(data.get("title"), str) or data.get("up_axis") not in ("y", "z"):
@@ -104,15 +119,13 @@ def load_scene(path: Path) -> Scene:
             if not isinstance(item, dict):
                 raise SceneValidationError(f"{where} must be an object")
             frame_id = item.get("frame_id")
-            valid_frame_id = isinstance(frame_id, int) and not isinstance(frame_id, bool)
-            if isinstance(frame_id, float):
-                valid_frame_id = math.isfinite(frame_id) and frame_id.is_integer()
-            if not valid_frame_id:
-                raise SceneValidationError(f"{where}.frame_id must be an integer-valued JSON number")
+            # JSON decimal/exponent tokens are kept distinct from integers until validated.
+            if type(frame_id) is not int or not 0 <= frame_id <= MAX_FRAME_ID:
+                raise SceneValidationError(f"{where}.frame_id must be an exact JSON integer in [0, {MAX_FRAME_ID}] (JavaScript safe integer range)")
             caption = item.get("caption")
             if "caption" in item and not isinstance(caption, str):
                 raise SceneValidationError(f"{where}.caption must be a string when present")
             image = _safe_asset(root, item["image"], f"{where}.image") if "image" in item else None
-            evidence.append(Evidence(int(frame_id), caption, image))
+            evidence.append(Evidence(frame_id, caption, image))
         objects.append(SceneObject(raw["id"], raw["label"], _vector(raw.get("position_m"), f"objects[{i}].position_m"), tuple(evidence)))
     return Scene(1, data["title"], data["up_axis"], tuple(_vector(point, f"path_m[{i}]") for i, point in enumerate(raw_path)), tuple(objects))

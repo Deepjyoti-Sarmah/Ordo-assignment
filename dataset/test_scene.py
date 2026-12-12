@@ -14,6 +14,7 @@ class SceneLoaderTests(unittest.TestCase):
 
     def test_all_viewer_manifest_fields_and_optional_keys(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "redacted").mkdir()
             path = Path(directory) / "scene.json"
             path.write_text(json.dumps({"version": 1, "title": "fixture", "up_axis": "z", "path_m": [[1, 2, 3]], "objects": [{"id": "id", "label": "label", "position_m": [4, 5, 6], "evidence": [{"frame_id": 7, "caption": "note", "image": "redacted/frame.jpg"}]}], "extra_viewer_metadata": {"source": "synthetic"}}), encoding="utf-8")
             scene = load_scene(path)
@@ -36,14 +37,17 @@ class SceneLoaderTests(unittest.TestCase):
     def test_boolean_version_is_rejected(self) -> None:
         self.assert_rejected_manifest({"version": True, "title": "test", "up_axis": "y"}, "version")
 
-    def test_integer_valued_float_frame_id_matches_json_schema(self) -> None:
+    def test_frame_id_uses_exact_safe_json_integer_domain(self) -> None:
+        for token in ("9007199254740993.0", "7.0000000000000001", "7.0", "1e0", "-1", "9007199254740992"):
+            with self.subTest(token=token), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "scene.json"
+                path.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":' + token + '}]}]}', encoding="utf-8")
+                with self.assertRaisesRegex(SceneValidationError, "frame_id"):
+                    load_scene(path)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scene.json"
-            path.write_text(json.dumps({"version": 1, "title": "test", "up_axis": "y", "objects": [{"id": "x", "label": "x", "position_m": [0, 0, 0], "evidence": [{"frame_id": 2.0}]}]}), encoding="utf-8")
-            self.assertEqual(load_scene(path).objects[0].evidence[0].frame_id, 2)
-
-    def test_non_integer_valued_frame_id_is_rejected(self) -> None:
-        self.assert_rejected_evidence_field("frame_id", 2.5, "integer-valued")
+            path.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":9007199254740991}]}]}', encoding="utf-8")
+            self.assertEqual(load_scene(path).objects[0].evidence[0].frame_id, 9007199254740991)
 
     def test_huge_numeric_coordinate_has_indexed_validation_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -51,6 +55,18 @@ class SceneLoaderTests(unittest.TestCase):
             path.write_text('{"version":1,"title":"x","up_axis":"z","path_m":[[1e10000,0,0]]}', encoding="utf-8")
             with self.assertRaisesRegex(SceneValidationError, r"path_m\[0\]\[0\].*(finite|range)"):
                 load_scene(path)
+
+    def test_malformed_url_has_actionable_image_field(self) -> None:
+        self.assert_rejected_image_path("//[invalid", "evidence\\[0\\].image")
+
+    def test_cyclic_symlink_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "cycle.jpg").symlink_to("cycle.jpg")
+            manifest = root / "scene.json"
+            manifest.write_text('{"version":1,"title":"x","up_axis":"z","objects":[{"id":"x","label":"x","position_m":[0,0,0],"evidence":[{"frame_id":1,"image":"cycle.jpg"}]}]}', encoding="utf-8")
+            with self.assertRaisesRegex(SceneValidationError, "evidence\\[0\\].image"):
+                load_scene(manifest)
 
     def test_symlink_image_path_cannot_escape(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
