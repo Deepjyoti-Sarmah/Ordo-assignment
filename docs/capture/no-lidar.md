@@ -46,7 +46,21 @@ What `ordo depth` does:
 
 ## Evidence on the public LiDAR sample (8653a2142b)
 
-See the final section of the agent report for the measured numbers. Notable finding: on this sample, decoded RGB frame *i* matches pose and depth ID *i*+1, not *i*. Triangulation with offset +1 accepts about 5× more matches than with offset 0, and their spread against LiDAR is about 4× tighter (MAD 0.04 vs 0.19 of the ratio). Any consumer that colours depth by `video index == frame ID` is off by one frame on this sample.
+`--stride 20` (20 frames, `000020`–`000400`). The estimate was compared with the sample's own LiDAR at the same frame IDs, using confidence-2 pixels only (818k pixels):
+
+| Scale | Median abs. error | p90 | Median relative |
+|---|---|---|---|
+| model as-is (`none`) | 41.4 cm | 102.7 cm | 18.0 % |
+| one fitted scale per capture (`capture`, 0.888) | 37.9 cm | 98.6 cm | 17.1 % |
+| per-frame fit (`frame`, 14/20 frames with their own fit) | 32.2 cm | 101.3 cm | 15.3 % |
+
+- The scale fit used 5,206 triangulated samples (log-ratio MAD 0.16). Residuals against the triangulated depths: median 32 cm, p90 106 cm.
+- Neighbour consistency (frame *i* reprojected into frame *i*+20): median 39.7 cm, p90 103 cm.
+- The model took 17.8 s per frame on an i5-12450H (12 logical cores, 15 GiB). Other jobs were running and the 1-minute load average was about 30, so this is not a clean benchmark.
+
+This is too coarse for centimetre measurements. Use it only to fill coverage, and keep the `estimated_monocular` label on everything derived from it.
+
+Notable finding: on this sample, decoded RGB frame *i* matches pose and depth ID *i*+1, not *i*. Triangulation with offset +1 accepts about 5× more matches than with offset 0, and their spread against LiDAR is about 4× tighter (MAD 0.04 vs 0.19 of the ratio). Any consumer that colours depth by `video index == frame ID` is off by one frame on this sample.
 
 ## Not verified
 
