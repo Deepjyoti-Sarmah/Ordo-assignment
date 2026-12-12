@@ -17,16 +17,22 @@ else:
     import scene as manifest
 
 
+type FisheyeParams = tuple[float, float, float, float, float, float, float, float]
+"""fx, fy, cx, cy in pixels, then k1, k2, k3, k4 (dimensionless)."""
+type Row4 = tuple[float, float, float, float]
+type Matrix4 = tuple[Row4, Row4, Row4, Row4]
+
+# The frame every `ordo sfm` walk ledger declares in `world`, before its units.
+SFM_WORLD_FRAME = "floor-aligned output frame, +Z up, floor z = 0"
+
+
 @dataclass(frozen=True, slots=True)
 class FisheyeCamera:
     """One view's OpenCV fisheye calibration in pixel raster coordinates."""
 
     view: str
     size_px: tuple[int, int]
-    params: tuple[float, ...]  # fx, fy, cx, cy, k1, k2, k3, k4
-
-
-type Matrix4 = tuple[tuple[float, float, float, float], ...]
+    params: FisheyeParams
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +144,7 @@ def _matrix(value: object, where: str) -> Matrix4:
     raw_rows = manifest.json_array(value, where)
     if len(raw_rows) != 4:
         raise manifest.SceneValidationError(f"{where} must be a 4x4 matrix")
-    rows: list[tuple[float, float, float, float]] = []
+    rows: list[Row4] = []
     for i, raw in enumerate(raw_rows):
         row = manifest.json_array(raw, f"{where}[{i}]")
         if len(row) != 4:
@@ -147,9 +153,10 @@ def _matrix(value: object, where: str) -> Matrix4:
             manifest.finite_number(v, f"{where}[{i}][{j}]") for j, v in enumerate(row)
         )
         rows.append((a, b, c, d))
-    if rows[3] != (0, 0, 0, 1):
+    first, second, third, last = rows
+    if last != (0, 0, 0, 1):
         raise manifest.SceneValidationError(f"{where} must have last row [0, 0, 0, 1]")
-    return tuple(rows)
+    return first, second, third, last
 
 
 def _camera_to_world(value: object, where: str) -> Matrix4:
@@ -179,20 +186,47 @@ def _camera(value: object, *, view: str, where: str) -> FisheyeCamera:
         raise manifest.SceneValidationError(
             f"{where}.size_px must contain positive integers"
         )
-    params = tuple(
+    values = [
         manifest.finite_number(v, f"{where}.params[{i}]")
         for i, v in enumerate(
             manifest.json_array(camera.get("params"), f"{where}.params")
         )
-    )
-    if len(params) != 8 or min(params[:2]) <= 0:
+    ]
+    if len(values) != 8 or min(values[:2]) <= 0:
         raise manifest.SceneValidationError(
             f"{where}.params must have eight fisheye parameters with positive focal lengths"
         )
-    return FisheyeCamera(view, (width, height), params)
+    fx, fy, cx, cy, k1, k2, k3, k4 = values
+    return FisheyeCamera(view, (width, height), (fx, fy, cx, cy, k1, k2, k3, k4))
+
+
+def _check_world(path: Path, data: Mapping[str, object], *, required: bool) -> None:
+    """Require the declared output frame with scale-unknown units in `world`.
+
+    A ledger without `world` passes only when not required (the joint summary,
+    which ordo sfm writes without one; its sibling walk ledgers carry it).
+    """
+    if "world" not in data and not required:
+        return
+    world = data.get("world")
+    if not isinstance(world, str):
+        raise manifest.SceneValidationError(
+            f"{path}: world must be a string declaring the output frame and units"
+        )
+    declared = manifest.declared_length_units(world)
+    if declared != frozenset({manifest.SFM_LENGTH_UNITS}):
+        raise manifest.SceneValidationError(
+            f"{path}: world {world!r} declares units {sorted(declared)}, but"
+            f" scene.json declares {manifest.SFM_UNITS!r} (expected 'units sfm')"
+        )
+    if not world.startswith(SFM_WORLD_FRAME):
+        raise manifest.SceneValidationError(
+            f"{path}: world {world!r} is not the frame {SFM_WORLD_FRAME!r}"
+        )
 
 
 def _ledger(path: Path, data: Mapping[str, object]) -> SfmLedger:
+    _check_world(path, data, required=True)
     summary = manifest.json_object(data.get("summary"), f"{path}: summary")
     intrinsics = manifest.json_object(data.get("intrinsics"), f"{path}: intrinsics")
     reference = summary.get("reference_view")
@@ -259,6 +293,7 @@ def _ledgers(directory: Path) -> tuple[SfmLedger, ...]:
     data = _record(path)
     if "walks" not in data:
         return (_ledger(path, data),)
+    _check_world(path, data, required=False)
     _matrix(data.get("out_from_sfm"), f"{path}: out_from_sfm")
     ledgers: list[SfmLedger] = []
     names: set[str] = set()
@@ -314,7 +349,18 @@ def _trajectory(
     with path.open(newline="", encoding="utf-8") as stream:
         reader = csv.reader(stream, strict=True)
         try:
-            if next(reader, None) != columns:
+            header = next(reader, None)
+            if header != columns:
+                other_units = {
+                    name.rsplit("_", 1)[1]
+                    for name in header or ()
+                    if re.fullmatch(r"[xyz]_[A-Za-z]+", name)
+                } - {manifest.SFM_LENGTH_UNITS}
+                if other_units:
+                    raise manifest.SceneValidationError(
+                        f"{path}: coordinate columns declare units {sorted(other_units)},"
+                        f" but scene.json declares {manifest.SFM_UNITS!r} (expected x_sfm)"
+                    )
                 raise manifest.SceneValidationError(
                     f"{path}: expected columns {', '.join(columns)}"
                 )
@@ -375,6 +421,7 @@ def _cloud(path: Path) -> SfmCloud:
     support = [b"property ushort view_support"]
     with path.open("rb") as stream:
         lines: list[bytes] = []
+        comments: list[str] = []
         for _ in range(64):
             line = stream.readline(1024).rstrip(b"\r\n")
             if line == b"end_header":
@@ -383,10 +430,20 @@ def _cloud(path: Path) -> SfmCloud:
                 raise manifest.SceneValidationError(
                     f"{path}: invalid or unterminated PLY header"
                 )
-            if not line.startswith(b"comment "):
+            if line.startswith(b"comment "):
+                comments.append(line[8:].decode("ascii", errors="replace"))
+            else:
                 lines.append(line)
         else:
             raise manifest.SceneValidationError(f"{path}: PLY header exceeds 64 lines")
+        declared = {
+            unit for text in comments for unit in manifest.declared_length_units(text)
+        }
+        if declared != {manifest.SFM_LENGTH_UNITS}:
+            raise manifest.SceneValidationError(
+                f"{path}: header comments declare units {sorted(declared)}, but"
+                f" scene.json declares {manifest.SFM_UNITS!r} (expected 'units sfm')"
+            )
         if len(lines) < 3 or lines[:2] != [b"ply", b"format binary_little_endian 1.0"]:
             raise manifest.SceneValidationError(
                 f"{path}: expected binary little-endian PLY 1.0"
@@ -415,7 +472,10 @@ def verify_dataset(path: Path) -> VerifiedDataset:
     """Load a manifest, or verify a scale-unknown `ordo sfm` export in place.
 
     A directory or an SfM `scene.json` also requires valid poses, trajectory and
-    cloud. The cloud is scanned without materializing it. Other manifest files
+    cloud. The cloud is scanned without materializing it. Every unit declaration
+    must agree with the scene's scale-unknown units: scene.json `path_sfm` (never
+    `path_m`), each walk ledger's `world`, the PLY header comments (`units sfm`)
+    and the trajectory `x_sfm` columns. Other manifest files
     (including inventory.json) are checked by load_scene; image bytes are never
     opened. Raises SceneValidationError on invalid data, OSError on read failure.
     """
@@ -433,6 +493,12 @@ def verify_dataset(path: Path) -> VerifiedDataset:
     if scene.units != manifest.SFM_UNITS or scene.up_axis != "z" or not scene.path:
         raise manifest.SceneValidationError(
             f"{scene_file}: expected scale-unknown SfM units, +Z up, and a non-empty path"
+        )
+    if "path_sfm" not in _record(scene_file):
+        # load_scene admits path_m with SfM units only for inventories that declare
+        # length_units "sfm"; ordo sfm always writes a walk's path as path_sfm.
+        raise manifest.SceneValidationError(
+            f"{scene_file}: an SfM walk scene must store its path as path_sfm, not path_m"
         )
     directory = scene_file.parent
     ledgers = _ledgers(directory)

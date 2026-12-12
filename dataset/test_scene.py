@@ -379,6 +379,8 @@ class SfmVerificationTests(unittest.TestCase):
         )
         self.pose = [[1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]]
         self.ledger: dict[str, object] = {
+            # Exact `ordo sfm` declaration (ordo/walk_run.py) for a scale-unknown walk.
+            "world": "floor-aligned output frame, +Z up, floor z = 0, units sfm",
             "summary": {"reference_view": "left"},
             "intrinsics": {
                 "left": {
@@ -539,6 +541,191 @@ class SfmVerificationTests(unittest.TestCase):
             SceneValidationError, r"mini/ledger\.json.*frames\[0\]"
         ):
             verify_dataset(joint)
+
+    def test_fisheye_params_and_poses_have_fixed_shapes(self) -> None:
+        from dataset.verify import verify_dataset
+
+        walk = verify_dataset(self.root).walk
+        assert walk is not None
+        [ledger] = walk.ledgers
+        self.assertEqual(
+            ledger.cameras[0].params, (60.0, 61.0, 50.0, 40.0, 0.1, 0.0, 0.0, 0.0)
+        )
+        matrix = ledger.frames[0].views[0].camera_to_world
+        assert matrix is not None
+        self.assertEqual([len(row) for row in matrix], [4, 4, 4, 4])
+
+    def test_ledger_world_declaring_other_units_is_rejected(self) -> None:
+        from dataset.verify import verify_dataset
+
+        frame = "floor-aligned output frame, +Z up, floor z = 0"
+        for world, message in [
+            (f"{frame}, units m", r"declares units \['m'\]"),
+            (f"{frame}, units sfm (metres)", r"declares units \['m', 'sfm'\]"),
+            (f"{frame}, metres", r"declares units \['m'\]"),
+            (frame, r"declares units \[\]"),
+            ("camera frame, +Y down, units sfm", "is not the frame"),
+            (None, "must be a string"),
+        ]:
+            with self.subTest(world=world):
+                self.write_json("ledger.json", {**self.ledger, "world": world})
+                with self.assertRaisesRegex(
+                    SceneValidationError, rf"ledger\.json: world.*{message}"
+                ):
+                    verify_dataset(self.root)
+        ledger = dict(self.ledger)
+        del ledger["world"]
+        self.write_json("ledger.json", ledger)
+        with self.assertRaisesRegex(SceneValidationError, r"ledger\.json: world"):
+            verify_dataset(self.root)
+
+    def test_joint_ledger_world_declaring_metres_is_rejected(self) -> None:
+        from dataset.verify import verify_dataset
+
+        joint = self.root.parent / "joint"
+        joint.mkdir()
+        for name in ("scene.json", "trajectory.csv", "cloud.ply"):
+            (joint / name).write_bytes((self.root / name).read_bytes())
+        transform = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+        (joint / "ledger.json").write_text(
+            json.dumps(
+                {
+                    "walks": ["mini"],
+                    "out_from_sfm": transform,
+                    "world": "floor-aligned output frame, +Z up, floor z = 0, units m",
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(
+            SceneValidationError, r"joint/ledger\.json: world.*\['m'\]"
+        ):
+            verify_dataset(joint)
+
+    def test_cloud_comment_declaring_other_units_is_rejected(self) -> None:
+        from dataset.verify import verify_dataset
+
+        payload = struct.pack("<fffBBBH", -2, 8, 0.5, 9, 10, 11, 1)
+        for comment, message in [
+            (b"ordo sfm mini; units m", r"\['m'\]"),
+            (b"ordo sfm mini; units sfm\ncomment scale: metres", r"\['m', 'sfm'\]"),
+            (b"ordo sfm mini", r"\[\]"),
+        ]:
+            with self.subTest(comment=comment):
+                header = self.cloud_header.replace(b"ordo sfm mini; units sfm", comment)
+                (self.root / "cloud.ply").write_bytes(header + payload)
+                with self.assertRaisesRegex(
+                    SceneValidationError,
+                    rf"cloud\.ply: header comments declare units {message}",
+                ):
+                    verify_dataset(self.root)
+
+    def test_metric_trajectory_columns_are_rejected(self) -> None:
+        from dataset.verify import verify_dataset
+
+        (self.root / "trajectory.csv").write_text(
+            "walk,frame_id,timestamp_s,x_m,y_m,z_m,height_above_plan_floor_m\n"
+            "mini,7,0.250000,1,2,3,3\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(
+            SceneValidationError, r"trajectory\.csv: coordinate columns.*\['m'\]"
+        ):
+            verify_dataset(self.root)
+
+    def test_walk_scene_must_use_path_sfm(self) -> None:
+        from dataset.verify import verify_dataset
+
+        scene: dict[str, object] = {
+            "version": 1,
+            "title": "miniature",
+            "up_axis": "z",
+            "units": SFM_UNITS,
+            "path_m": [[1, 2, 3]],
+        }
+        self.write_json("scene.json", scene)
+        with self.assertRaisesRegex(SceneValidationError, "path_m.*use path_sfm"):
+            verify_dataset(self.root)
+        # Even the inventory-only legacy spelling is not a walk scene.
+        self.write_json("scene.json", {**scene, "length_units": "sfm"})
+        with self.assertRaisesRegex(
+            SceneValidationError, "walk scene must store its path as path_sfm"
+        ):
+            verify_dataset(self.root)
+
+    def test_scene_declarations_contradicting_sfm_units_are_rejected(self) -> None:
+        from dataset.verify import verify_dataset
+
+        scene: dict[str, object] = {
+            "version": 1,
+            "up_axis": "z",
+            "units": SFM_UNITS,
+            "path_sfm": [[1, 2, 3]],
+        }
+        for extra, message in [
+            ({"title": "mini · floor-aligned, +Z up, units m"}, r"title.*\['m'\]"),
+            ({"title": "mini", "length_units": "m"}, "length_units 'm' contradicts"),
+        ]:
+            with self.subTest(extra=extra):
+                self.write_json("scene.json", {**scene, **extra})
+                with self.assertRaisesRegex(SceneValidationError, message):
+                    verify_dataset(self.root)
+
+    def test_sfm_inventory_with_legacy_path_m_verifies(self) -> None:
+        from dataset.verify import verify_dataset
+
+        inventory: dict[str, object] = {
+            "version": 1,
+            "title": "Object inventory: walk mini (left), units SfM units (scale unknown)",
+            "up_axis": "z",
+            "units": SFM_UNITS,
+            "length_units": "sfm",
+            "capture": {
+                "coordinate_frame": "floor-aligned output frame, +Z up, floor z = 0, units sfm"
+            },
+            "path_m": [[1, 2, 3]],
+            "objects": [],
+        }
+        path = self.root.parent / "inventory.json"
+        path.write_text(json.dumps(inventory), encoding="utf-8")
+        result = verify_dataset(path)
+        self.assertEqual((result.scene.path, result.walk), (((1, 2, 3),), None))
+        for capture in [
+            {"coordinate_frame": "floor-aligned output frame, +Z up, units m"},
+            {"coordinate_frame": "metres"},
+        ]:
+            with self.subTest(capture=capture):
+                path.write_text(
+                    json.dumps({**inventory, "capture": capture}), encoding="utf-8"
+                )
+                with self.assertRaisesRegex(
+                    SceneValidationError, r"capture\.coordinate_frame.*\['m'\]"
+                ):
+                    verify_dataset(path)
+        without_units = dict(inventory)
+        del without_units["length_units"]
+        path.write_text(json.dumps(without_units), encoding="utf-8")
+        with self.assertRaisesRegex(SceneValidationError, "use path_sfm"):
+            verify_dataset(path)
+
+
+class DeclaredUnitsTests(unittest.TestCase):
+    def test_producer_declarations_read_as_sfm_and_metric_ones_as_m(self) -> None:
+        from dataset.scene import declared_length_units
+
+        cases: list[tuple[str, set[str]]] = [
+            ("floor-aligned output frame, +Z up, floor z = 0, units sfm", {"sfm"}),
+            ("ordo sfm joint: dense stereo, voxel-fused; units sfm", {"sfm"}),
+            ("walk mono (mono), units SfM units (scale unknown)", {"sfm"}),
+            ("voxel_size 0.0088", set()),
+            ("floor-aligned output frame, +Z up, floor z = 0, units m", {"m"}),
+            ("units: metres", {"m"}),
+            ("scale in meters", {"m"}),
+            ("units ft", {"ft"}),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(declared_length_units(text), expected)
 
 
 if __name__ == "__main__":

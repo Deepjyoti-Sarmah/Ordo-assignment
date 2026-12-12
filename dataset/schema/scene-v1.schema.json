@@ -30,6 +30,13 @@
     "required": ["units"],
     "properties": {"units": {"const": "SfM units (scale unknown)"}}
   },
+  "dependentSchemas": {
+    "path_m": {
+      "$comment": "A scale-unknown manifest may keep the legacy path_m key only as an inventory declaring length_units sfm; SfM walk scenes use path_sfm.",
+      "if": {"required": ["units"], "properties": {"units": {"const": "SfM units (scale unknown)"}}},
+      "then": {"required": ["length_units"], "properties": {"length_units": {"const": "sfm"}}}
+    }
+  },
   "$defs": {
     "vector3": {"type": "array", "prefixItems": [{"type":"number"},{"type":"number"},{"type":"number"}], "minItems": 3, "maxItems": 3},
     "box4": {"type": "array", "prefixItems": [{"type":"number"},{"type":"number"},{"type":"number"},{"type":"number"}], "minItems": 4, "maxItems": 4, "description": "Pixel box (left, top, right, bottom), right/bottom exclusive."},

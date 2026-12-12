@@ -55,6 +55,9 @@ include = [
     "tests/test_map_redaction.py",
     "tests/test_walk_*.py",
     "tests/test_sfm_outputs.py",
+    "dataset/scene.py",
+    "dataset/verify.py",
+    "dataset/test_scene.py",
     "pyproject.toml",
 ]
 
@@ -77,6 +80,9 @@ include = [
     "tests/test_map_redaction.py",
     "tests/test_walk_*.py",
     "tests/test_sfm_outputs.py",
+    "dataset/scene.py",
+    "dataset/verify.py",
+    "dataset/test_scene.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

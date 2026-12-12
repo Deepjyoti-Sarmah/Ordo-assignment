@@ -21,6 +21,28 @@ Vector3 = tuple[float, float, float]
 
 MAX_FRAME_ID = 9_007_199_254_740_991
 SFM_UNITS = "SfM units (scale unknown)"
+SFM_LENGTH_UNITS = "sfm"
+"""Suffix `ordo sfm` uses in keys, columns and free-text declarations (`units sfm`)."""
+
+_UNITS_TOKEN = re.compile(r"\bunits?\b\s*[:=]?\s*([A-Za-z]+)", re.IGNORECASE)
+_METRIC_WORD = re.compile(r"\b(?:metres?|meters?|metric)\b", re.IGNORECASE)
+_METRIC_TOKENS = frozenset({"m", "metre", "metres", "meter", "meters", "metric"})
+
+
+def declared_length_units(text: str) -> frozenset[str]:
+    """Length units a free-text declaration names, as lowercase suffixes.
+
+    `units sfm` gives "sfm"; `units m`, "metres", "meters" or "metric" anywhere
+    give "m"; any other `units <word>` gives that word. An empty result means the
+    text declares nothing. Callers decide which set is consistent; this only reads.
+    """
+    found = {
+        "m" if token.lower() in _METRIC_TOKENS else token.lower()
+        for token in _UNITS_TOKEN.findall(text)
+    }
+    if _METRIC_WORD.search(text):
+        found.add("m")
+    return frozenset(found)
 
 
 def exact_integer(value: object) -> int | None:
@@ -265,6 +287,42 @@ def _inventory_object(
     return aabb, views, confidence, support if isinstance(support, str) else None
 
 
+def _check_sfm_declarations(data: Mapping[str, object], *, path_key: str) -> None:
+    """Reject scale-unknown manifests whose other unit declarations contradict them.
+
+    The one sanctioned metric-looking name is the `ordo objects --walk` inventory:
+    it keeps the legacy `path_m` key but declares `length_units: "sfm"`.
+    """
+    length_units = data.get("length_units")
+    if "length_units" in data and length_units != SFM_LENGTH_UNITS:
+        raise SceneValidationError(
+            f"length_units {length_units!r} contradicts units {SFM_UNITS!r}"
+            f" (expected {SFM_LENGTH_UNITS!r})"
+        )
+    if path_key == "path_m" and "path_m" in data and length_units is None:
+        raise SceneValidationError(
+            f"path_m is a metric key but units are {SFM_UNITS!r}; use path_sfm"
+            ' (only inventories that declare length_units "sfm" may keep path_m)'
+        )
+    declarations: list[tuple[str, object]] = [("title", data.get("title"))]
+    capture = data.get("capture")
+    if "capture" in data:
+        declarations.append(
+            (
+                "capture.coordinate_frame",
+                json_object(capture, "capture").get("coordinate_frame"),
+            )
+        )
+    for field, text in declarations:
+        if not isinstance(text, str):
+            continue
+        declared = declared_length_units(text)
+        if declared - {SFM_LENGTH_UNITS}:
+            raise SceneValidationError(
+                f"{field} declares units {sorted(declared)} but units are {SFM_UNITS!r}"
+            )
+
+
 def decode_json(text: str) -> object:
     """Decode JSON preserving decimal tokens exactly; reject non-standard NaN/infinity."""
     try:
@@ -284,6 +342,9 @@ def load_scene(path: Path) -> Scene:
 
     All geometry inherits Scene.units and the declared axes. Legacy inventory
     JSON keys path_m, position_m and aabb_m do not override declared units.
+    A scale-unknown manifest must use path_sfm, except an inventory that keeps
+    path_m and declares length_units "sfm"; its title, length_units and
+    capture.coordinate_frame must not declare other units.
     Raises SceneValidationError for invalid data, or OSError on read failure.
     """
     data = json_object(decode_json(path.read_text(encoding="utf-8")), str(path))
@@ -300,7 +361,9 @@ def load_scene(path: Path) -> Scene:
     units = data.get("units", "m")
     if not isinstance(units, str) or not units.strip():
         raise SceneValidationError("units must be a non-empty string")
-    if ("path_sfm" in data or data.get("length_units") == "sfm") and units != SFM_UNITS:
+    if (
+        "path_sfm" in data or data.get("length_units") == SFM_LENGTH_UNITS
+    ) and units != SFM_UNITS:
         raise SceneValidationError(
             f"SfM geometry requires explicit units {SFM_UNITS!r}"
         )
@@ -311,6 +374,8 @@ def load_scene(path: Path) -> Scene:
                 "manifest cannot contain both path_m and path_sfm"
             )
         path_key = "path_sfm"
+    if units == SFM_UNITS:
+        _check_sfm_declarations(data, path_key=path_key)
     raw_path = json_array(data.get(path_key, []), path_key)
     objects: list[SceneObject] = []
     for i, value in enumerate(json_array(data.get("objects", []), "objects")):
