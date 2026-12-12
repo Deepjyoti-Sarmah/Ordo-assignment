@@ -240,6 +240,10 @@ class WalkInventoryTests(TestCase):
         self.assertAlmostEqual(
             cast(float, thresholds["merge_distance"]), 0.24, places=3
         )
+        # Cameras sit at floor height here, so the gap falls back to 0.5 x merge.
+        self.assertAlmostEqual(
+            cast(float, thresholds["shelving_max_gap"]), 0.12, places=3
+        )
         report = json.loads((output / "report.json").read_text())
         # The primary's low-score person is ignored; the person model's one is blurred.
         self.assertEqual(report["frames"]["with_people_blurred"], 1)
@@ -248,3 +252,42 @@ class WalkInventoryTests(TestCase):
         with Image.open(output / "frames" / "frame-000000.jpg") as im:
             sharp = np.asarray(im.convert("L"), dtype=np.float64)[2:14, 50:62]
         self.assertLess(blurred.std(), sharp.std() / 4)
+
+    def test_walk_mode_merges_co_visible_shelf_sections_at_camera_height_scale(
+        self,
+    ) -> None:
+        ledger = json.loads((self.walk_dir / "ledger.json").read_text())
+        for frame in ledger["frames"]:
+            pose = frame["views"]["mono"]["pose"]
+            if pose is not None:
+                pose["camera_to_world"][2][3] = 0.7
+        (self.walk_dir / "ledger.json").write_text(json.dumps(ledger))
+        walk = read_walk(self.walk_dir, images_root=self.images)
+        # Two overlapping sections of the square at z=2 (depth 1.3), seen together
+        # in every frame: association keeps them apart, the run merge joins them.
+        left = box_detection("shelf section", (26, 18, 35, 30), 0.8)
+        right = box_detection("shelf section", (29, 18, 38, 30), 0.7)
+        output = self.walk_dir.parent / "objects"
+        result = build_walk_inventory(
+            walk,
+            output=output,
+            detector=Scripted([[left, right]] * 3),
+            settings=InventorySettings(stride=1, min_views=2),
+        )
+        self.assertEqual(result.per_class, {"shelf section": 1})
+        [obj] = load_scene(output / "inventory.json").objects
+        self.assertEqual(obj.views, 3)
+        self.assertEqual([e.frame_id for e in obj.evidence], [0, 0, 10, 10, 20, 20])
+        manifest = cast(
+            dict[str, dict[str, dict[str, object]]],
+            json.loads((output / "inventory.json").read_text()),
+        )
+        # 0.25 m at a nominal 1.4 m median camera height of 0.7 SfM units.
+        self.assertAlmostEqual(
+            cast(float, manifest["inventory"]["thresholds"]["shelving_max_gap"]),
+            0.125,
+        )
+        report = json.loads((output / "report.json").read_text())
+        self.assertEqual(
+            report["duplicate_audit"]["class_histogram"], {"shelf section": 1}
+        )

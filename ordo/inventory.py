@@ -23,7 +23,7 @@ import re
 import time
 import warnings
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -38,7 +38,6 @@ from ordo.objects import (
     Detection,
     Detector,
     Localization,
-    ObjectInstance,
     QuarterTurns,
     Sighting,
     associate_sightings,
@@ -52,6 +51,16 @@ from ordo.objects import (
 from ordo.pairing import OFFSETS, judge_pairing, sample_for_frame, score_offsets
 from ordo.pairing import RULE as PAIRING_RULE
 from ordo.projection import project_depth_to_world
+from ordo.shelving import (
+    NOMINAL_CAMERA_HEIGHT_M,
+    STRUCTURAL_LABELS,
+    InventoryEntry,
+    RunTolerances,
+    UpAxis,
+    audit_duplicates,
+    merge_shelving_runs,
+    units_per_metre_from_camera_heights,
+)
 from ordo.walk_source import (
     VisiblePoints,
     Walk,
@@ -62,6 +71,7 @@ from ordo.walk_source import (
 EVIDENCE_LONG_SIDE_PX = 960
 REVIEW_PENDING = "pending_human_review"
 _PAIRING_CHECK_EVERY = 3  # frame IDs between pairing-check samples
+_NOMINAL_SIGHTING_MERGE_M = 0.5
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -71,7 +81,7 @@ class InventorySettings:
     stride: int = 5
     min_score: float = 0.4
     person_score: float = 0.1
-    merge_distance_m: float = 0.5
+    merge_distance_m: float = _NOMINAL_SIGHTING_MERGE_M
     min_views: int = 2
     max_depth_m: float = 5.0
     min_points: int = 20
@@ -226,7 +236,6 @@ def build_inventory(
         manifest={
             "version": 1,
             "title": f"Object inventory: capture {capture.name}",
-            "up_axis": "y",
             "units": "metres",
             "capture": {
                 "name": capture.name,
@@ -262,6 +271,8 @@ def build_inventory(
             "sampled_without_rgb": len(without_rgb),
         },
         merge_distance=settings.merge_distance_m,
+        shelving=RunTolerances.nominal(),
+        up_axis="y",
         max_depth=settings.max_depth_m,
         name=capture.name,
     )
@@ -283,7 +294,9 @@ def build_walk_inventory(
     walk's view. Lengths are in the walk's units: with metric scale the
     merge distance is ``settings.merge_distance_m``; without it the merge
     distance is ``merge_fraction`` times the median sighting depth, a
-    scale-free rule, and ``max_depth_m`` is not applied. Fails before
+    scale-free rule, and ``max_depth_m`` is not applied. The shelving-run
+    tolerances are nominal metres, converted for a scale-unknown floor-aligned
+    walk by assuming a 1.4 m median camera height (see ``ordo.shelving``). Fails before
     writing anything if ``output`` is nonempty.
     """
     started = time.perf_counter()
@@ -327,14 +340,19 @@ def build_walk_inventory(
             localize=localize,
         )
     depths = [s.localization.median_depth_m for s in collector.sightings]
+    up_axis: UpAxis = "z" if walk.world_up == (0.0, 0.0, 1.0) else "y"
     if walk.metric:
         merge_distance = settings.merge_distance_m
         rule = "merge_distance_m (metric walk)"
+        units_per_metre, scale_rule = 1.0, "metric walk"
     else:
         merge_distance = merge_fraction * float(np.median(depths)) if depths else 1.0
         rule = f"{merge_fraction} x median sighting depth (scale unknown)"
+        units_per_metre, scale_rule = _walk_units_per_metre(
+            walk, up_axis=up_axis, merge_distance=merge_distance
+        )
+    shelving = RunTolerances.nominal(units_per_metre=units_per_metre)
     units = "metres" if walk.metric else "SfM units (scale unknown)"
-    up_axis = "z" if walk.world_up == (0.0, 0.0, 1.0) else "y"
     return collector.write(
         output,
         started=started,
@@ -342,7 +360,6 @@ def build_walk_inventory(
         manifest={
             "version": 1,
             "title": f"Object inventory: walk {walk.name} ({walk.view}), units {units}",
-            "up_axis": up_axis,
             "units": units,
             "length_units": "m" if walk.metric else "sfm",
             "capture": {
@@ -370,14 +387,43 @@ def build_walk_inventory(
             + ("metres." if walk.metric else "SfM units: scale is unknown."),
             "Depth comes from SfM/stereo cloud points, not per-pixel depth.",
             f"Merge distance rule: {rule} = {merge_distance:.4g}.",
+            f"Shelving-run tolerances use {units_per_metre:.4g} units per metre "
+            f"({scale_rule}): max_gap {shelving.max_gap:.4g}, max_thickness "
+            f"{shelving.max_thickness:.4g}.",
         ],
         report_frames={
             "registered": len(walk.frames),
             "unregistered": walk.unregistered,
         },
         merge_distance=merge_distance,
+        shelving=shelving,
+        up_axis=up_axis,
         max_depth=None,
         name=walk.name,
+    )
+
+
+def _walk_units_per_metre(
+    walk: Walk, *, up_axis: UpAxis, merge_distance: float
+) -> tuple[float, str]:
+    """Nominal scale of a scale-unknown walk for the shelving-run tolerances.
+
+    In a floor-aligned walk frame (floor at up = 0) the median camera height
+    is taken to be ``NOMINAL_CAMERA_HEIGHT_M``. Otherwise the association
+    distance is taken to be the metric default ``merge_distance_m``.
+    """
+    axis = 2 if up_axis == "z" else 1
+    if re.search(rf"floor {up_axis} = 0\b", walk.world, re.IGNORECASE):
+        heights = [float(f.camera_to_world[axis, 3]) for f in walk.frames]
+        if heights and float(np.median(heights)) > 0:
+            return (
+                units_per_metre_from_camera_heights(heights),
+                f"median camera height {float(np.median(heights)):.4g} = nominal "
+                f"{NOMINAL_CAMERA_HEIGHT_M} m",
+            )
+    return (
+        merge_distance / _NOMINAL_SIGHTING_MERGE_M,
+        f"merge distance = nominal {_NOMINAL_SIGHTING_MERGE_M} m (no floor frame)",
     )
 
 
@@ -478,6 +524,8 @@ class _Collector:
         caveats: list[str],
         report_frames: dict[str, object],
         merge_distance: float,
+        shelving: RunTolerances,
+        up_axis: UpAxis,
         max_depth: float | None,
         name: str,
     ) -> InventoryResult:
@@ -491,7 +539,11 @@ class _Collector:
         if not self.records or rgb_size is None:
             raise InventoryError(f"{name}: no sampled frame had pose, depth and RGB")
         detected = time.perf_counter()
-        instances = associate_sightings(self.sightings, merge_distance_m=merge_distance)
+        instances = merge_shelving_runs(
+            associate_sightings(self.sightings, merge_distance_m=merge_distance),
+            up_axis=up_axis,
+            tolerances=shelving,
+        )
         supported = [i for i in instances if len(i.frame_ids) >= settings.min_views]
         unsupported = [i for i in instances if len(i.frame_ids) < settings.min_views]
         ids = _instance_ids(supported)
@@ -515,10 +567,12 @@ class _Collector:
                     identifier, instance, records, digests, rgb_size, crop_digest
                 )
             )
-        per_class = dict(sorted(Counter(i.label for i in supported).items()))
+        audit = audit_duplicates(supported, merge_distance=merge_distance)
+        per_class = audit.class_histogram
         detector_info = self.detector.describe()
         inventory: dict[str, object] = {
             **manifest,
+            "up_axis": up_axis,
             "objects": objects,
             "inventory": {
                 "pairing": pairing,
@@ -534,13 +588,22 @@ class _Collector:
                     "min_score": settings.min_score,
                     "person_blur_score": settings.person_score,
                     "merge_distance": merge_distance,
+                    "shelving_max_gap": shelving.max_gap,
+                    "shelving_max_thickness": shelving.max_thickness,
                     "min_views": settings.min_views,
                     "max_depth": max_depth,
                     "min_depth_points": settings.min_points,
                     "units": manifest.get("units"),
                 },
                 "association": "same-label centroid-linkage merge within merge_distance; "
-                "groups that share a frame never merge; supported = at least min_views frames",
+                "groups that share a frame never merge in this pass; then same-label "
+                "structural boxes whose vertical extents overlap and whose floor "
+                "footprints are within shelving_max_gap (in any horizontal direction, "
+                "offset along an elongated box's long axis) merge into shelving runs, "
+                "nearest centroids first, while every run centroid stays within "
+                "shelving_max_thickness of the run's centre line, even if co-visible; "
+                "supported = at least min_views distinct frames",
+                "structural_classes": sorted(STRUCTURAL_LABELS),
                 "unsupported": [
                     {
                         "label": i.label,
@@ -605,6 +668,13 @@ class _Collector:
                     1 for d in duplicates if not d.co_visible
                 ),
             },
+            "duplicate_audit": {
+                "merge_distance": merge_distance,
+                "same_class_pairs_below_merge_distance": (
+                    audit.same_class_pairs_below_merge_distance
+                ),
+                "class_histogram": per_class,
+            },
             "runtime_s": {
                 "load_inputs": round(loaded - started, 2),
                 "detection": round(self.detect_seconds, 2),
@@ -628,7 +698,7 @@ class _Collector:
         )
 
 
-def _instance_ids(instances: list[ObjectInstance]) -> list[str]:
+def _instance_ids(instances: Sequence[InventoryEntry]) -> list[str]:
     counts: Counter[str] = Counter()
     ids: list[str] = []
     for instance in instances:
@@ -644,7 +714,7 @@ def _rounded(vector: tuple[float, ...]) -> list[float]:
 
 def _object_json(
     identifier: str,
-    instance: ObjectInstance,
+    instance: InventoryEntry,
     records: Mapping[FrameId, _FrameRecord],
     digests: Mapping[FrameId, str],
     rgb_size: tuple[int, int],

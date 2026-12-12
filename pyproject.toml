@@ -62,6 +62,8 @@ include = [
     "dataset/test_scene.py",
     "scripts/benchmark/bonn_drift.py",
     "tests/test_bonn_drift.py",
+    "scripts/remerge_inventory.py",
+    "tests/test_remerge_inventory.py",
     "pyproject.toml",
 ]
 
@@ -91,6 +93,8 @@ include = [
     "dataset/test_scene.py",
     "scripts/benchmark/bonn_drift.py",
     "tests/test_bonn_drift.py",
+    "scripts/remerge_inventory.py",
+    "tests/test_remerge_inventory.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

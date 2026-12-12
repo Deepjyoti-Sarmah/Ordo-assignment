@@ -25,8 +25,10 @@ from ordo.objects import (
     Detection,
     DetectorInfo,
     Localization,
+    ObjectInstance,
     QuarterTurns,
     Sighting,
+    Vector3,
     associate_sightings,
     detect_in_source_frame,
     localize_detection,
@@ -34,10 +36,20 @@ from ordo.objects import (
     suppress_same_object_duplicates,
     upright_quarter_turns,
 )
+from ordo.shelving import (
+    RunTolerances,
+    ShelvingRun,
+    UpAxis,
+    audit_duplicates,
+    merge_shelving_runs,
+    shelving_run_groups,
+    units_per_metre_from_camera_heights,
+)
 
 # 180° about optical X: camera +Y (image down) is world -Y, so frames are upright.
 UPRIGHT = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
 SCHEMA = Path(__file__).parents[1] / "dataset/schema/scene-v1.schema.json"
+NOMINAL = RunTolerances(max_gap=0.25, max_thickness=0.5)
 
 
 def box_mask(shape: tuple[int, int], box: BoxXYXY) -> NDArray[np.bool_]:
@@ -222,6 +234,230 @@ class AssociationTests(TestCase):
         self.assertEqual(sorted(i.label for i in found), ["bottle", "cup", "cup"])
 
 
+def boxed_instance(
+    frame_id: str, label: str, *, low: Vector3, high: Vector3
+) -> ObjectInstance:
+    x0, y0, z0 = low
+    x1, y1, z1 = high
+    return ObjectInstance(
+        label=label,
+        sightings=(
+            Sighting(
+                frame_id=frame_id,
+                label=label,
+                score=0.8,
+                box_px=(0, 0, 1, 1),
+                mask_area_px=1,
+                localization=Localization(
+                    centroid_m=((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
+                    aabb_min_m=low,
+                    aabb_max_m=high,
+                    point_count=50,
+                    median_depth_m=2.0,
+                ),
+            ),
+        ),
+    )
+
+
+class ShelvingTests(TestCase):
+    def test_overlapping_and_abutting_sections_form_one_run_with_all_evidence(
+        self,
+    ) -> None:
+        first = boxed_instance(
+            "000000", "shelf section", low=(0, 0, 0), high=(2, 0.5, 1.5)
+        )
+        middle = boxed_instance(
+            "000000", "shelf section", low=(2.25, 0, 0), high=(4.25, 0.5, 1.5)
+        )
+        last = boxed_instance(
+            "000001", "shelf section", low=(4, 0, 0), high=(6, 0.5, 1.5)
+        )
+        [run] = merge_shelving_runs(
+            [first, last, middle], up_axis="z", tolerances=NOMINAL
+        )
+        assert isinstance(run, ShelvingRun)
+        self.assertEqual(run.sections, (first, last, middle))
+        self.assertEqual(run.label, "shelf section")
+        self.assertEqual(run.aabb_m, ((0, 0, 0), (6, 0.5, 1.5)))
+        self.assertCountEqual(
+            run.sightings, first.sightings + middle.sightings + last.sightings
+        )
+        self.assertEqual(run.frame_ids, ("000000", "000001"))
+
+    def test_adjacent_aisles_crosswise_boxes_and_other_classes_stay_separate(
+        self,
+    ) -> None:
+        shelf = boxed_instance("000000", "shelf", low=(0, 0, 0), high=(2, 1.5, 0.5))
+        for label, low, high in (
+            ("shelf", (0, 0, 0.375), (2, 1.5, 0.875)),  # parallel aisle
+            ("shelf", (1.75, 0, 0), (2.25, 1.5, 2)),  # perpendicular
+            ("shelf", (2.5, 0, 0), (4.5, 1.5, 0.5)),  # gap too large
+            ("shelf", (0, 1.5, 0), (2, 3, 0.5)),  # stacked
+            ("fridge", (0, 0, 0), (2, 1.5, 0.5)),  # different structural class
+            ("shopping basket", (0, 0, 0), (2, 1.5, 0.5)),  # movable
+        ):
+            with self.subTest(label=label, low=low, high=high):
+                other = boxed_instance("000001", label, low=low, high=high)
+                self.assertEqual(
+                    merge_shelving_runs(
+                        [shelf, other], up_axis="y", tolerances=NOMINAL
+                    ),
+                    [shelf, other],
+                )
+        basket = boxed_instance(
+            "000000", "shopping basket", low=(0, 0, 0), high=(2, 1.5, 0.5)
+        )
+        other_basket = boxed_instance(
+            "000001", "shopping basket", low=(1, 0, 0), high=(3, 1.5, 0.5)
+        )
+        self.assertEqual(
+            merge_shelving_runs(
+                [basket, other_basket], up_axis="y", tolerances=NOMINAL
+            ),
+            [basket, other_basket],
+        )
+
+    def test_diagonal_sections_merge_like_axis_aligned_ones(self) -> None:
+        # The review's repro: +Z up, two sections end to end along a 45° shelf.
+        diagonal = [
+            boxed_instance("000000", "shelf section", low=low, high=high)
+            for low, high in (
+                ((0, 0, 0), (2, 2, 1.5)),
+                ((1.75, 1.75, 0), (3.75, 3.75, 1.5)),
+            )
+        ]
+        [run] = merge_shelving_runs(diagonal, up_axis="z", tolerances=NOMINAL)
+        self.assertEqual(run.aabb_m, ((0, 0, 0), (3.75, 3.75, 1.5)))
+        # Diagonal footprints about 0.2 apart, corner to corner, still join.
+        apart = boxed_instance(
+            "000001", "shelf section", low=(2.14, 2.14, 0), high=(4, 4, 1.5)
+        )
+        self.assertEqual(
+            len(
+                merge_shelving_runs(
+                    [diagonal[0], apart], up_axis="z", tolerances=NOMINAL
+                )
+            ),
+            1,
+        )
+        # Axis-aligned with a 0.2 gap: along X with +Z up, along Z with +Y up.
+        cases: tuple[tuple[UpAxis, Vector3, Vector3, Vector3, Vector3], ...] = (
+            ("z", (0, 0, 0), (2, 0.5, 1.5), (2.2, 0, 0), (4, 0.5, 1.5)),
+            ("y", (0, 0, 0), (0.5, 1.5, 2), (0, 0, 2.2), (0.5, 1.5, 4)),
+        )
+        for up_axis, low, high, other_low, other_high in cases:
+            with self.subTest(up_axis=up_axis):
+                pair = [
+                    boxed_instance("000000", "shelf", low=low, high=high),
+                    boxed_instance("000001", "shelf", low=other_low, high=other_high),
+                ]
+                self.assertEqual(
+                    len(merge_shelving_runs(pair, up_axis=up_axis, tolerances=NOMINAL)),
+                    1,
+                )
+
+    def test_chain_merges_transitively_and_aisle_runs_stay_separate(self) -> None:
+        # Two runs of three sections each, facing each other across a 1.2 m
+        # aisle; within a run, the first and last sections are 2.4 m apart.
+        boxes = [
+            boxed_instance(
+                "000000", "shelf section", low=(x, y, 0), high=(x + 2, y + 0.5, 1.5)
+            )
+            for y in (0.0, 1.7)
+            for x in (0.0, 2.2, 4.4)
+        ]
+        self.assertEqual(
+            shelving_run_groups(boxes, up_axis="z", tolerances=NOMINAL),
+            [(0, 1, 2), (3, 4, 5)],
+        )
+        # Back-to-back faces touch but are offset across their long axis.
+        faces = [
+            boxed_instance("000000", "shelf", low=(0, 0, 0), high=(4, 0.5, 1.5)),
+            boxed_instance("000000", "shelf", low=(0, 0.5, 0), high=(4, 1, 1.5)),
+        ]
+        self.assertEqual(
+            shelving_run_groups(faces, up_axis="z", tolerances=NOMINAL), [(0,), (1,)]
+        )
+
+    def test_inflated_boxes_chain_only_while_centroids_stay_in_line(self) -> None:
+        # 2.4 m square boxes (a section plus background points) every 2 m all
+        # overlap. In a line they form one run; an L turns at its corner.
+        def square(x: float, y: float) -> ObjectInstance:
+            return boxed_instance(
+                "000000",
+                "shelf section",
+                low=(x - 1.2, y - 1.2, 0),
+                high=(x + 1.2, y + 1.2, 1.5),
+            )
+
+        line = [square(0, 0), square(2, 0), square(4, 0)]
+        self.assertEqual(
+            shelving_run_groups(line, up_axis="z", tolerances=NOMINAL), [(0, 1, 2)]
+        )
+        corner = [square(0, 0), square(2, 0), square(2, 2)]
+        self.assertEqual(
+            shelving_run_groups(corner, up_axis="z", tolerances=NOMINAL),
+            [(0, 1), (2,)],
+        )
+        loose = RunTolerances(max_gap=0.25, max_thickness=1.0)
+        self.assertEqual(
+            shelving_run_groups(corner, up_axis="z", tolerances=loose), [(0, 1, 2)]
+        )
+
+    def test_run_counts_each_frame_once_and_keeps_every_sighting(self) -> None:
+        sections = [
+            boxed_instance("000004", "fridge", low=(0, 0, 0), high=(1, 2, 0.75)),
+            boxed_instance("000004", "fridge", low=(1, 0, 0), high=(2, 2, 0.75)),
+        ]
+        [run] = merge_shelving_runs(sections, up_axis="y", tolerances=NOMINAL)
+        assert isinstance(run, ShelvingRun)
+        self.assertEqual(run.frame_ids, ("000004",))
+        self.assertEqual(len(run.sightings), 2)
+        self.assertEqual(run.centroid_m, (1.0, 1.0, 0.375))
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            ShelvingRun(label="fridge", sections=tuple(sections[:1]))
+        with self.assertRaisesRegex(ValueError, "has sections"):
+            ShelvingRun(label="shelf", sections=tuple(sections))
+
+    def test_walk_tolerances_use_nominal_camera_height(self) -> None:
+        scale = units_per_metre_from_camera_heights([0.6, 0.7, 0.9])
+        self.assertAlmostEqual(scale, 0.5)
+        tolerances = RunTolerances.nominal(units_per_metre=scale)
+        self.assertAlmostEqual(tolerances.max_gap, 0.125)
+        self.assertAlmostEqual(tolerances.max_thickness, 0.25)
+        with self.assertRaisesRegex(ValueError, "not positive"):
+            units_per_metre_from_camera_heights([0.0])
+        with self.assertRaisesRegex(ValueError, "max_gap"):
+            RunTolerances(max_gap=-1.0, max_thickness=0.5)
+
+    def test_audit_has_no_residual_pair_after_merge(self) -> None:
+        sections = [
+            boxed_instance("000000", "shelf", low=(0, 0, 0), high=(2, 1.5, 0.5)),
+            boxed_instance(
+                "000001", "shelf", low=(0.125, 0, 0), high=(2.125, 1.5, 0.5)
+            ),
+        ]
+        runs = merge_shelving_runs(sections, up_axis="y", tolerances=NOMINAL)
+        audit = audit_duplicates(runs, merge_distance=0.5)
+        self.assertEqual(audit.same_class_pairs_below_merge_distance, 0)
+        self.assertEqual(audit.class_histogram, {"shelf": 1})
+
+    def test_audit_counts_only_same_class_pairs_strictly_inside_distance(self) -> None:
+        instances = [
+            ObjectInstance(label=label, sightings=(sighting(frame, label, (x, 0, 0)),))
+            for frame, label, x in (
+                ("000000", "shelf", 0.0),
+                ("000000", "shelf", 0.125),
+                ("000001", "shelf", 0.375),
+                ("000001", "sign", 0.0),
+            )
+        ]
+        audit = audit_duplicates(instances, merge_distance=0.25)
+        self.assertEqual(audit.same_class_pairs_below_merge_distance, 1)
+        self.assertEqual(audit.class_histogram, {"shelf": 3, "sign": 1})
+
+
 class ScriptedDetector:
     def __init__(self, script: dict[int, list[Detection]]) -> None:
         self.script = script
@@ -347,6 +583,14 @@ class InventoryCommandTests(TestCase):
         self.assertLess(blurred.std(), sharp.std() / 4)
         report = json.loads((output / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["frames"]["with_people_blurred"], 1)
+        self.assertEqual(
+            report["duplicate_audit"],
+            {
+                "merge_distance": 0.5,
+                "same_class_pairs_below_merge_distance": 0,
+                "class_histogram": {"book": 2, "cup": 1},
+            },
+        )
         self.assertTrue((output / "context.ply").read_bytes().startswith(b"ply\n"))
 
     def test_context_cloud_colours_come_from_the_blurred_frame(self) -> None:
@@ -373,6 +617,31 @@ class InventoryCommandTests(TestCase):
         board = vertex["rgb"][(vertex["rgb"] != 90).any(axis=1)]
         self.assertGreater(len(board), 0)
         self.assertFalse(np.isin(board, (0, 255)).all(axis=1).any())
+
+    def test_capture_mode_merges_co_visible_shelf_sections_into_one_run(
+        self,
+    ) -> None:
+        sections = [
+            detection("shelf section", (2, 30, 16, 46), score=0.8),
+            detection("shelf section", (12, 30, 26, 46), score=0.7),
+        ]
+        output = self.root / "shelving"
+        result = build_inventory(
+            self.capture,
+            output=output,
+            samples=self.samples(),
+            sample_count=11,
+            detector=ScriptedDetector({i: sections for i in range(3)}),
+            settings=InventorySettings(stride=5, merge_distance_m=0.5),
+        )
+        self.assertEqual(result.per_class, {"shelf section": 1})
+        [run] = load_scene(output / "inventory.json").objects
+        self.assertEqual(run.views, 3)
+        self.assertEqual([e.frame_id for e in run.evidence], [0, 0, 5, 5, 10, 10])
+        report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            report["duplicate_audit"]["class_histogram"], {"shelf section": 1}
+        )
 
     def test_refuses_nonempty_output(self) -> None:
         output = self.root / "out"
