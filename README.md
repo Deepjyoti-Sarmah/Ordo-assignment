@@ -74,7 +74,7 @@ Open the printed local URL. Choose a `cloud.ply` from a `map` output. Optionally
 
 ## Privacy
 
-Raw recordings, including Ordo's footage, never enter Git, issues, logs or CI. `ordo objects` blurs every detected person in memory before any image is written. Two person detectors run, and a person found by either is blurred. Evidence frames and crops are always blurred. Point-cloud colours are a gap: `ordo objects` colours `context.ply` from blurred frames, but `ordo map` colours `cloud.ply` from raw frames, since it runs no person detector. A person in a map walk keeps their colours in that cloud, at point-cloud resolution. Details: [docs/validation/redacted-evidence.md](docs/validation/redacted-evidence.md).
+Raw recordings, including Ordo's footage, never enter Git, issues, logs or CI. `ordo objects` blurs every detected person in memory before any image is written. Two person detectors run, and a person found by either is blurred. Evidence frames and crops are always blurred, and `ordo objects` colours `context.ply` from the blurred frames. `ordo map` blurs people before colouring `cloud.ply` only when run with `--blur-people` (needs the `detect` group). Use that flag for any walk that will be shared. Geometry is identical with or without it. Details: [docs/validation/redacted-evidence.md](docs/validation/redacted-evidence.md).
 
 ## How this was built
 

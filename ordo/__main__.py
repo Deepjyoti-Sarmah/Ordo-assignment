@@ -16,6 +16,7 @@ from ordo.change import ChangeInputError, detect_changes
 from ordo.depth_estimation import SCALE_MODES, ScaleMode, estimate_capture_depth
 from ordo.depth_model import MODEL_CHOICES, DepthModelError, load_depth_anything
 from ordo.lamar import ConvertOptions, LamarError, convert_session
+from ordo.map_redaction import PersonMasker, detector_person_masker
 from ordo.mapping import MapOptions, map_capture
 from ordo.multiscan import convert_multiscan
 from ordo.reconstruction import reconstruct
@@ -58,6 +59,18 @@ def main() -> int:
         "--min-view-support", type=int, default=defaults.min_view_support
     )
     mapper.add_argument("--max-depth-m", type=float, default=defaults.max_depth_m)
+    mapper.add_argument(
+        "--blur-people",
+        action="store_true",
+        help="blur people before they colour the cloud (needs the `detect` group)",
+    )
+    mapper.add_argument(
+        "--person-weights",
+        type=Path,
+        default=MODELS / "yolo11n-seg.pt",
+        help="COCO segmentation weights used by --blur-people",
+    )
+    mapper.add_argument("--person-score", type=float, default=0.1)
     depth = commands.add_parser(
         "depth",
         help="estimate scale-checked monocular depth into a new capture directory",
@@ -234,11 +247,18 @@ def main() -> int:
                 min_view_support=int(args.min_view_support),
                 max_depth_m=float(args.max_depth_m),
             )
-            report = map_capture(capture, output=output, options=options)
+            masker = (
+                _person_masker(Path(args.person_weights), float(args.person_score))
+                if args.blur_people
+                else None
+            )
+            report = map_capture(
+                capture, output=output, options=options, person_masker=masker
+            )
         except (CaptureError, VideoError, ValueError, OSError) as exc:
             print(f"map: {exc}", file=sys.stderr)
             return 1
-        print(json.dumps({k: report[k] for k in ("frames", "runtime_s")}))
+        print(json.dumps({k: report[k] for k in ("frames", "privacy", "runtime_s")}))
         return 0
     try:
         reconstruct(capture, output=output)
@@ -293,6 +313,20 @@ def _run_depth(args: argparse.Namespace) -> int:
         )
     )
     return 0
+
+
+def _person_masker(weights: Path, min_score: float) -> PersonMasker:
+    # Imported lazily: torch and ultralytics come only with the `detect` group.
+    from ordo.yolo import YoloDetector
+
+    detector = YoloDetector(
+        weights,
+        min_score=min_score,
+        image_size=960,
+        label_map={"person": "person"},
+        vocabulary="coco people",
+    )
+    return detector_person_masker(detector, min_score=min_score)
 
 
 def _objects(args: argparse.Namespace) -> int:

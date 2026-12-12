@@ -65,4 +65,4 @@ Cost scales with keyframes: about 7 M a week, roughly 40 GPU-hours of detection 
 
 ## Limitations
 
-Metric accuracy is verified only on public data, with one checked distance rather than three. Map point clouds (`cloud.ply`) are not person-blurred; only evidence frames and the objects cloud are. Ordo's map is in arbitrary units until the stereo baseline is known. No detection or change has had independent human review beyond my spot checks.
+Metric accuracy is verified only on public data, with one checked distance rather than three. Person blur in map clouds is opt-in (`--blur-people`), and no blurred output has had independent review. Ordo's map is in arbitrary units until the stereo baseline is known. No detection or change has had independent human review beyond my spot checks.

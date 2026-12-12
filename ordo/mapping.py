@@ -30,6 +30,7 @@ from ordo.capture import (
 from ordo.floor import FloorFit, PlaneCandidate, fit_floor
 from ordo.fusion import VoxelAccumulator, VoxelCloud
 from ordo.ledger import JsonValue, RgbSample, build_ledger
+from ordo.map_redaction import PersonMasker, redact_kept_frames
 from ordo.pairing import (
     OFFSETS,
     RULE,
@@ -61,13 +62,19 @@ class MapOptions:
 
 
 def map_capture(
-    capture: Path, *, output: Path, options: MapOptions
+    capture: Path,
+    *,
+    output: Path,
+    options: MapOptions,
+    person_masker: PersonMasker | None = None,
 ) -> dict[str, JsonValue]:
     """Write cloud.ply, trajectory.csv, ledger.json, topdown.png, scene.json, report.json.
 
     Returns the report. Raises CaptureError/VideoError for invalid input and
     OSError for I/O failures; no artifact is replaced unless all are written.
     Memory holds the RGB of fused frames at depth resolution plus the cloud.
+    With ``person_masker``, every fused frame is decoded again at full
+    resolution and its people are blurred before it colours any point.
     """
     if options.frame_stride < 1 or not 0 <= options.min_confidence <= 2:
         raise CaptureError("frame stride must be ≥1 and min confidence 0–2")
@@ -101,6 +108,14 @@ def map_capture(
         image_size=image_size,
     )
     coloured = pairing.status == "verified_by_image_check"
+    privacy: dict[str, JsonValue] = {"person_blur": "not requested"}
+    if person_masker is not None:
+        if coloured and video is not None:
+            privacy = redact_kept_frames(
+                video, rgb_by_frame, rgb_samples, person_masker
+            )
+        else:
+            privacy = {"person_blur": "not needed: cloud is uncoloured"}
     accumulator = VoxelAccumulator(voxel_size_m=options.voxel_size_m)
     fusion_status: dict[FrameId, str] = {
         f: f"skipped: frame stride {options.frame_stride}" for f in usable
@@ -204,6 +219,7 @@ def map_capture(
             "units": "metres",
             "frame": "native capture world (ARKit), camera_to_world poses as recorded",
             "options": asdict(options),
+            "privacy": privacy,
             "frames": {
                 "total": len(index.frame_ids),
                 "posed": len(index.track.poses),
