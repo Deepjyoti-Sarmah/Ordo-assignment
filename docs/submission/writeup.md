@@ -43,7 +43,11 @@ One distance over 5 m, between two room corners each found as the meeting point 
 
 **Objects (Part E).** Detections are back-projected through depth and pose, then merged across frames when they are the same class and within 0.5 m. Two detections seen together in one frame are never merged, and objects seen in only one frame are dropped. On the LiDAR sample this gives 32 instances across 11 classes. My spot checks found two cups correctly kept apart and the sink correct. A "refrigerator" is actually a tall cabinet. `[PENDING: supermarket inventory with an open-vocabulary store detector]`
 
-**Change (Part F).** On Bonn, the only change above the noise level (set from a walk compared with itself) sits 0.27–1.36 m above the floor. That is the person carrying the box in, not the 30 cm box on the floor. The box was missed, and registration drifted 40 cm even though both walks share one frame. `[PENDING: fixed run on Bonn and the supermarket walks]`
+**Change (Part F).** I tested on Bonn, where a person carries in a box and leaves it on the floor. The noise level comes from a walk compared with itself: its biggest false change is 57 voxels (10 cm each), and it was fixed before each Bonn run.
+
+The first run reported a single change, 0.27–1.36 m above the floor. That was the person, not the box. Two fixes followed. Points within 6 cm of each walk's floor are now compared against bare floor seen beneath them, rather than dropped as matching the other walk's floor. And a voxel is marked transient if its own walk later saw through it.
+
+With those fixes the person is labelled transient, and the box appears as its own 54-voxel cluster. It sits 7–31 cm above the floor, and its front face is within a few centimetres of where the depth frames put it. Because 54 is under the 57-voxel noise level, the report does not claim it as a change. Registration fails its gate: the walks overlap too little, with fitness 0.24 against 0.30. ICP also wanted to move the second walk 61 cm, although both walks share one mocap frame, so I kept identity and flagged the result as suspicious. `[PENDING: supermarket walks]`
 
 **Drift and how I'd fix it.** VIO drift grows with distance travelled and with yaw, because the IMU cannot observe yaw. The fixes are loop closure through place recognition on revisited spots (pose graph over keyframes), anchoring to fixed landmarks, and, between sessions, registering each new walk to the site map rather than chaining walks together.
 
