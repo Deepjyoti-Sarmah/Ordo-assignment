@@ -27,6 +27,8 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
+from ordo.capture import CALIBRATION_SIZE_FILE
+
 type Matrix4 = NDArray[np.float64]
 type ScalePolicy = Literal["publisher", "rigid"]
 
@@ -237,7 +239,8 @@ def convert_bonn(
     max_pose_bracket_s: float = 0.1,
     scale_policy: ScalePolicy = "publisher",
 ) -> dict[str, object]:
-    """Write depth/, rgb.mp4, odometry.csv, camera_matrix.csv, provenance.json to `output`.
+    """Write depth/, rgb.mp4, odometry.csv, camera_matrix.csv, calibration_size.json
+    and provenance.json to `output`.
 
     Frames are the RGB-associated depth frames in time order, numbered 000000…;
     list rows whose file is absent are reported in provenance, not paired.
@@ -301,6 +304,10 @@ def convert_bonn(
     k = INTRINSICS
     (output / "camera_matrix.csv").write_text(
         f"{k['fx']},0,{k['cx']}\n0,{k['fy']},{k['cy']}\n0,0,1\n", encoding="utf-8"
+    )
+    # K is in the 640×480 RGB domain; say so rather than rely on the video size.
+    (output / CALIBRATION_SIZE_FILE).write_text(
+        json.dumps({"width": RASTER[0], "height": RASTER[1]}) + "\n", encoding="utf-8"
     )
     gaps = [pair.gap_s for pair in pairs]
     provenance: dict[str, object] = {

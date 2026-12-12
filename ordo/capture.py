@@ -1,11 +1,16 @@
-"""Validated observations from Stray Scanner exports (legacy and per-frame K)."""
+"""Validated observations from Stray Scanner exports (legacy and per-frame K).
+
+Also reads Stray Scanner-layout exports written by converters, which may
+declare their intrinsics' image domain in ``calibration_size.json``.
+"""
 
 import csv
+import json
 import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -13,9 +18,11 @@ from PIL import Image, PngImagePlugin
 
 # Legacy K is in the landscape ARKit image domain, not the depth domain.
 CALIBRATION_IMAGE_SIZE = (1920, 1440)
+# Optional {"width": W, "height": H} written by converters for other domains.
+CALIBRATION_SIZE_FILE = "calibration_size.json"
 _POSE_HEADER = ["timestamp", "frame", "x", "y", "z", "qx", "qy", "qz", "qw"]
-# The current app appends per-frame image-domain intrinsics (and optional
-# distortion-centre columns, which this pipeline does not apply).
+# The current app appends per-frame image-domain intrinsics and then
+# distortion_center_x/y (15 columns); distortion is not applied here.
 _INTRINSICS_HEADER = ["fx", "fy", "cx", "cy"]
 
 type FrameId = str
@@ -57,6 +64,41 @@ class PoseRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CameraTrack:
+    """Validated calibration and odometry; depth and RGB are not opened.
+
+    `shared_calibration` and every `PoseRecord.image_intrinsics` refer to an
+    image of `declared_calibration_size` (width, height) when the export
+    states one in calibration_size.json. Otherwise no size is recorded:
+    Stray Scanner implies 1920×1440 (`calibration_size`), and `ordo map`
+    takes the rgb.mp4 stream size. Iterate `sorted(poses)` for source order.
+    """
+
+    directory: Path
+    export_format: ExportFormat
+    shared_calibration: CameraIntrinsics
+    declared_calibration_size: tuple[int, int] | None
+    poses: Mapping[FrameId, PoseRecord]
+
+    @property
+    def calibration_size(self) -> tuple[int, int]:
+        """(width, height) K refers to: declared, else Stray Scanner's 1920×1440."""
+        return self.declared_calibration_size or CALIBRATION_IMAGE_SIZE
+
+    def intrinsics_for(self, *, width: int, height: int) -> CameraIntrinsics:
+        """Shared K rescaled from `calibration_size` to a same-FOV raster.
+
+        Capture-wide; per-frame K, when exported, is on each PoseRecord and is
+        what `read_observation` uses.
+        """
+        return scale_intrinsics(
+            self.shared_calibration,
+            image_size=self.calibration_size,
+            raster_size=(width, height),
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CaptureIndex:
     """Parsed metadata and file locations; no depth or confidence decoded yet.
 
@@ -64,17 +106,14 @@ class CaptureIndex:
     index records availability and leaves the policy to callers.
     """
 
-    directory: Path
-    export_format: ExportFormat
-    shared_calibration: CameraIntrinsics
-    poses: Mapping[FrameId, PoseRecord]
+    track: CameraTrack
     depth_paths: Mapping[FrameId, Path]
     confidence_paths: Mapping[FrameId, Path]
 
     @property
     def frame_ids(self) -> list[FrameId]:
         """Every frame ID seen in odometry or depth, in source-ID order."""
-        return sorted(set(self.poses) | set(self.depth_paths))
+        return sorted(set(self.track.poses) | set(self.depth_paths))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -95,23 +134,31 @@ class CaptureError(ValueError):
     """A required export record was missing, malformed, or unreadable."""
 
 
-def index_capture(directory: Path) -> CaptureIndex:
-    """Parse calibration and odometry and list depth/confidence PNGs.
+def read_camera_track(directory: Path) -> CameraTrack:
+    """Parse camera_matrix.csv, odometry.csv and optional calibration_size.json.
 
-    Raises CaptureError for malformed or duplicate records. A frame missing
-    from one source is not an error here.
+    Needs no depth/ directory. Raises CaptureError for malformed records.
     """
-    calibration = _read_calibration(directory / "camera_matrix.csv")
     export_format, poses = _read_poses(directory / "odometry.csv")
-    depth_paths = _list_frames(directory / "depth", required=True)
-    confidence_paths = _list_frames(directory / "confidence", required=False)
-    return CaptureIndex(
+    return CameraTrack(
         directory=directory,
         export_format=export_format,
-        shared_calibration=calibration,
+        shared_calibration=_read_calibration(directory / "camera_matrix.csv"),
+        declared_calibration_size=_read_calibration_size(directory),
         poses=poses,
-        depth_paths=depth_paths,
-        confidence_paths=confidence_paths,
+    )
+
+
+def index_capture(directory: Path) -> CaptureIndex:
+    """Read the camera track and list depth/confidence PNGs.
+
+    Raises CaptureError for malformed or duplicate records or a missing
+    depth/ directory. A frame missing from one source is not an error here.
+    """
+    return CaptureIndex(
+        track=read_camera_track(directory),
+        depth_paths=_list_frames(directory / "depth", required=True),
+        confidence_paths=_list_frames(directory / "confidence", required=False),
     )
 
 
@@ -119,23 +166,26 @@ def read_observation(
     index: CaptureIndex,
     frame_id: FrameId,
     *,
-    image_size: tuple[int, int] = CALIBRATION_IMAGE_SIZE,
+    image_size: tuple[int, int] | None = None,
 ) -> DepthObservation:
     """Decode one frame's depth and scale its K from `image_size` to the depth raster.
 
-    `image_size` is the (width, height) of the image domain K refers to; the
-    depth raster is assumed to share its field of view, so (fx, cx) scale by
-    width and (fy, cy) by height. Raises CaptureError if pose or depth is absent.
+    `image_size` is the (width, height) of the image domain K refers to and
+    defaults to `index.track.calibration_size`. The depth raster is assumed
+    to share its field of view, so (fx, cx) scale by width and (fy, cy) by
+    height. The frame's own K is used when exported, else the shared K.
+    Raises CaptureError if pose or depth is absent.
     """
-    pose = index.poses.get(frame_id)
+    track = index.track
+    pose = track.poses.get(frame_id)
     if pose is None:
         raise CaptureError(
-            f"{index.directory / 'odometry.csv'}: missing pose for frame {frame_id}"
+            f"{track.directory / 'odometry.csv'}: missing pose for frame {frame_id}"
         )
     path = index.depth_paths.get(frame_id)
     if path is None:
         raise CaptureError(
-            f"{index.directory / 'depth' / (frame_id + '.png')}: missing depth for frame {frame_id}"
+            f"{track.directory / 'depth' / (frame_id + '.png')}: missing depth for frame {frame_id}"
         )
     depth_m = _read_depth(path, frame_id=frame_id)
     height, width = depth_m.shape
@@ -143,8 +193,8 @@ def read_observation(
         frame_id=frame_id,
         depth_m=depth_m,
         intrinsics=scale_intrinsics(
-            pose.image_intrinsics or index.shared_calibration,
-            image_size=image_size,
+            pose.image_intrinsics or track.shared_calibration,
+            image_size=image_size or track.calibration_size,
             raster_size=(width, height),
         ),
         camera_to_world=pose.camera_to_world,
@@ -198,17 +248,19 @@ def read_capture(directory: Path) -> Iterator[DepthObservation]:
     Index CSV poses and depth PNG paths before decoding any depth. Validate the
     full input as the iterator is exhausted; CaptureError names bad records.
     Every depth frame needs a pose and vice versa. K refers to a 1920×1440
-    image with the same field of view as the depth raster. No RGB is opened.
+    image (or the size in calibration_size.json) with the same field of view
+    as the depth raster. No RGB is opened.
     """
     index = index_capture(directory)
+    poses = index.track.poses
     pose_path = directory / "odometry.csv"
     for frame_id, path in sorted(index.depth_paths.items()):
-        if frame_id not in index.poses:
+        if frame_id not in poses:
             raise CaptureError(
                 f"{pose_path}: missing pose for frame {frame_id} ({path})"
             )
     raster_size: tuple[int, int] | None = None
-    for frame_id in sorted(index.poses):
+    for frame_id in sorted(poses):
         observation = read_observation(index, frame_id)
         if raster_size is None:
             raster_size = observation.depth_m.shape
@@ -219,6 +271,53 @@ def read_capture(directory: Path) -> Iterator[DepthObservation]:
                 f" expected {(width, height)}"
             )
         yield observation
+
+
+def write_pose_subset(
+    directory: Path, *, frame_ids: set[FrameId], output: Path
+) -> None:
+    """Copy odometry.csv rows for `frame_ids` verbatim, header included.
+
+    Keeps the source column layout so a derived export reads like the source.
+    Raises CaptureError if odometry.csv is invalid or a requested frame has
+    no pose row; `output` is overwritten.
+    """
+    source = directory / "odometry.csv"
+    _, poses = _read_poses(source)
+    missing = sorted(frame_ids - poses.keys())
+    if missing:
+        raise CaptureError(f"{source}: missing pose rows for frames {missing[:5]}")
+    try:
+        lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
+    except OSError as exc:
+        raise CaptureError(f"{source}: {exc}") from exc
+    # _read_poses validated every row, so field 1 is a six-digit frame ID.
+    kept = [lines[0]] + [
+        line
+        for line in lines[1:]
+        if line.strip() and line.split(",")[1].strip() in frame_ids
+    ]
+    output.write_text("".join(kept), encoding="utf-8")
+
+
+def _read_calibration_size(directory: Path) -> tuple[int, int] | None:
+    # Stray Scanner records no image domain; converted exports state theirs.
+    path = directory / CALIBRATION_SIZE_FILE
+    if not path.exists():
+        return None
+    try:
+        record: object = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            raise ValueError("expected an object")
+        fields = cast(dict[object, object], record)  # narrowed by isinstance
+        width, height = fields.get("width"), fields.get("height")
+        if type(width) is not int or type(height) is not int:
+            raise ValueError("expected integer width and height")
+        if width <= 0 or height <= 0:
+            raise ValueError("expected positive width and height")
+    except (OSError, ValueError) as exc:
+        raise CaptureError(f"{path}: invalid calibration size: {exc}") from exc
+    return (width, height)
 
 
 def _list_frames(directory: Path, *, required: bool) -> dict[FrameId, Path]:
@@ -301,7 +400,7 @@ def _read_poses(path: Path) -> tuple[ExportFormat, dict[FrameId, PoseRecord]]:
             else:
                 raise ValueError(
                     "expected legacy timestamp, frame, x, y, z, qx, qy, qz, qw header"
-                    " (optionally followed by fx, fy, cx, cy)"
+                    " (optionally followed by fx, fy, cx, cy and distortion centre)"
                 )
             for row in reader:
                 frame = row[1] if len(row) > 1 else "<unknown>"
