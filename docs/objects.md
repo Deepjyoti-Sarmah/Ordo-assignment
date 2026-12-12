@@ -296,3 +296,16 @@ Synthetic tests in `tests/test_objects.py`, `tests/test_walk_objects.py` and
 - With near-square inflated boxes, a two-member run cannot be told apart from
   two sections facing each other across an aisle. The line test needs at least
   three members, so some two-member runs may join opposite faces.
+
+
+## Supermarket rerun with the expanded vocabulary and shelving runs
+
+Command per walk (`O=.orchestration`): `uv run --locked --group detect python -m ordo objects --walk $O/ordo-run/<walk> --output $O/objects-v2/<walk> --vocabulary store --image-size 640 --stride 2 --min-score 0.1`. Wall times: mono 8 min, stereo_gs 15 min, stereo_rs 13 min, all exit 0 (CPU, sharing the machine with two analysis jobs).
+
+| Walk | All objects (classes) | Confidence ≥ 0.25 (classes) | Breakdown ≥ 0.25 | Same-class pairs below merge distance |
+|---|---|---|---|---|
+| mono | 132 (10) | 38 (6) | 29 shelf, 4 basket, 2 fridge/freezer, 1 cart, 1 fire extinguisher, 1 beverage | 58 |
+| stereo_gs | 116 (5) | 27 (3) | 22 shelf, 4 beverage, 1 basket | 23 |
+| stereo_rs | 42 (4) | 31 (3) | 29 shelf, 1 cart, 1 basket | 0 |
+
+Most of the extra objects are `beverage` (80 on mono, 82 on stereo_gs) at confidence 0.12–0.19, typically seen in 2 frames. They are likely real drinks on shelves but are unreviewed; nearby pairs are kept apart when they appear in the same frame, which is why the audit's below-merge-distance count is high on those walks. The 0.25 cut is a reporting threshold chosen after seeing these results, not a pipeline setting. Not verified: detector precision or recall, and whether merged shelf runs match real shelving.

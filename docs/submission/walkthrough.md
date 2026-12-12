@@ -2,7 +2,7 @@
 
 Before recording: start the viewer (`cd viewer && npm run dev`) and have these ready:
 - the supermarket joint cloud and scene (`.orchestration/ordo-run/joint/cloud.ply`, `scene.json`)
-- the global-shutter cloud, inventory and blurred frames (`.orchestration/ordo-run/stereo_gs/cloud.ply`, `.orchestration/objects-stereo_gs/inventory.json` and every file in `.orchestration/objects-stereo_gs/frames/`)
+- the mono cloud, inventory and blurred frames (`.orchestration/ordo-run/mono/cloud.ply`, `.orchestration/objects-v2/mono/inventory.json` and every file in `.orchestration/objects-v2/mono/frames/`)
 - the write-up, the README and the Bonn `change_report.md`
 
 Show only blurred outputs. Never show raw footage with people in it. Rehearse the viewer file picks once before recording.
@@ -37,9 +37,9 @@ Show: the distance table in `docs/validation/bonn-distances.md`.
 
 ## 2:30–3:20 · Objects (Part E)
 
-Show: the viewer with the global-shutter cloud, its `inventory.json` and its `frames/`. Click a shelf section and the shopping basket so their blurred evidence frames appear.
+Show: the viewer with the mono cloud, its `objects-v2` `inventory.json` and its `frames/`. Click a shelf run, a shopping basket and the fire extinguisher so their blurred evidence frames appear.
 
-> "Each detection is placed in 3D through the map's poses, then merged across frames. On the supermarket an open-vocabulary detector finds 84 objects on the mono walk and 50 here: mostly shelf sections, plus baskets, a cart, fridges and a fire extinguisher. Each links back to the frames that saw it, with people blurred before anything is saved."
+> "Each detection is placed in 3D through the map's poses, then merged across frames, and shelf sections that touch in a straight line become one shelf run. On the mono walk that gives 38 confident objects in 6 classes: shelf runs, baskets, a cart, fridges, a fire extinguisher. Below that confidence there are about 80 weak beverage detections I haven't checked. Each object links back to the frames that saw it, with people blurred before anything is saved."
 
 ## 3:20–4:10 · Change (Part F)
 

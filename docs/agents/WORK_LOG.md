@@ -75,3 +75,10 @@ Entry format:
   - T5 dataset SfM (`56a4017`, Claude after Pi rejection): loader verifies the four supermarket walks and three inventories; contradictory unit declarations are rejected.
   - Write-up and walkthrough updated and trimmed to 1,244 words. Final checks: 218 tests, dataset tests, ruff, format, pyright clean.
   - Not verified: metric scale of Ordo's map, merged runs against real shelving, detector rerun with the expanded vocabulary.
+
+- **2026-12-12 22:30 UTC · orchestrator · hardware evidence, scale priors, objects rerun** — Claude subagents in isolated worktrees; each merge checked with ruff, format, strict pyright, dataset and full tests under `pipefail`.
+  - Hardware evidence (`ae1ae0e`): measured on Ordo footage. 30.000 fps, no drops, no IMU stream; blur tracks rotation (mono 16% blurred at 30–60°/s vs 3.7%); rolling-shutter skew 6.7/3.5 ms (RS), 3.7 ms (mono), none on GS; 54% of GS observations outside a 90° crop; one-frame offset 2.2 cm median position error (nominal).
+  - Scale priors (`088a21c`): ESTIMATED 1.78 m/unit (95% 1.54–2.05) from camera height, both baselines, shelf top and aisle width (χ² p = 0.33); walking speed dropped by the pull rule. Not measured.
+  - Objects rerun with expanded vocabulary and shelving runs (outputs in ignored `.orchestration/objects-v2/`): mono 132 objects in 10 classes, 38 in 6 at confidence ≥ 0.25; GS 116 (27); RS 42 (31). The 0.25 reporting cut was chosen after seeing results; beverage detections unreviewed.
+  - Write-up hardware, scale and objects sections updated; walkthrough uses the mono rerun.
+  - Not verified: scale against any tape or real baseline, detector precision, exposure time.
