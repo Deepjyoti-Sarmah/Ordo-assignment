@@ -7,7 +7,7 @@ input is read and are copied verbatim into the report.
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, cast
@@ -31,6 +31,7 @@ from ordo.walk_outputs import (
     ADAPTER_ASSUMPTIONS,
     CameraFrame,
     ObjectInstance,
+    WalkMap,
     read_inventory,
     read_walk_map,
 )
@@ -75,6 +76,9 @@ class ChangeThresholds:
 
 THRESHOLDS = ChangeThresholds()
 
+_PERSON_CLASSES = frozenset({"person", "people", "pedestrian", "human"})
+_NOMINAL_CAMERA_HEIGHT_M = 1.4
+
 _GEOMETRY_METHOD = (
     "Voxels occupied in one aligned walk with no point of the other walk within "
     "1.5 voxels, kept only where the other walk saw through that voxel in >= "
@@ -109,8 +113,17 @@ def detect_changes(
     walk2: Path,
     objects2: Path | None,
     output: Path,
+    common_frame: bool = False,
+    scale_unknown: bool = False,
 ) -> dict[str, object]:
     """Write ``change_report.json`` and ``change_report.md``; return the report.
+
+    ``common_frame``: the walks were reconstructed in one frame (joint SfM);
+    coarse registration is skipped but held-out validation still runs.
+    ``scale_unknown``: map units are not metres (SfM). Both walks are scaled
+    by one nominal metres-per-unit factor from a chest-height camera prior
+    so the frozen metric thresholds apply, and every length is also
+    reported in map units. Nominal metres are not measurements.
 
     Raises WalkOutputError for unreadable inputs, ChangeInputError when the
     clouds cannot be registered at all, and OSError for output failures. A
@@ -122,11 +135,21 @@ def detect_changes(
     map1, map2 = read_walk_map(walk1), read_walk_map(walk2)
     inventory1 = read_inventory(objects1) if objects1 is not None else ()
     inventory2 = read_inventory(objects2) if objects2 is not None else ()
+    metres_per_unit = 1.0
     try:
+        if scale_unknown:
+            metres_per_unit = _nominal_metres_per_unit(map1)
+            map1, map2 = _scaled(map1, metres_per_unit), _scaled(map2, metres_per_unit)
+            inventory1 = _scaled_inventory(inventory1, metres_per_unit)
+            inventory2 = _scaled_inventory(inventory2, metres_per_unit)
         up1 = estimate_up(map1.points_m, _camera_positions(map1.frames))
         up2 = estimate_up(map2.points_m, _camera_positions(map2.frames))
         registration = register_clouds(
-            map2.points_m, map1.points_m, source_up=up2, target_up=up1
+            map2.points_m,
+            map1.points_m,
+            source_up=up2,
+            target_up=up1,
+            common_frame=common_frame,
         )
     except ValueError as exc:
         raise ChangeInputError(f"{walk2} -> {walk1}: {exc}") from exc
@@ -136,6 +159,14 @@ def detect_changes(
     )
     transform = registration.source_to_target
     inverse = np.linalg.inv(transform)
+    persons1 = tuple(i for i in inventory1 if i.class_name.lower() in _PERSON_CLASSES)
+    persons2 = tuple(i for i in inventory2 if i.class_name.lower() in _PERSON_CLASSES)
+    inventory1 = tuple(i for i in inventory1 if i not in persons1)
+    inventory2 = tuple(i for i in inventory2 if i not in persons2)
+    person_spheres = [(np.array(i.centroid_m), i.half_extent_m) for i in persons1] + [
+        (apply(transform, np.array([i.centroid_m]))[0], i.half_extent_m)
+        for i in persons2
+    ]
     cloud2_in_1 = apply(transform, map2.points_m)
     vis1 = VisibilityModel(map1.frames, map1.points_m, max_range_m=t.max_view_range_m)
     vis2 = VisibilityModel(map2.frames, map2.points_m, max_range_m=t.max_view_range_m)
@@ -159,6 +190,10 @@ def detect_changes(
         vis1=vis1,
         vis2=vis2,
     )
+    for cluster in clusters:
+        cluster["transient"] = _transient_reason(
+            cluster, up=up1, person_spheres=person_spheres
+        )
     summary: dict[str, int] = {}
     for change in changes:
         summary[change.status] = summary.get(change.status, 0) + 1
@@ -171,6 +206,15 @@ def detect_changes(
             "(ARKit/ARCore convention), else floor-to-camera",
         }
     }
+    map_units = "metres" if not scale_unknown else "SfM units (scale unknown)"
+    record["map_units"] = map_units
+    record["nominal_metres_per_map_unit"] = metres_per_unit
+    record["uncertainty_map_units"] = _map_units(
+        registration.uncertainty_cm / 100, metres_per_unit
+    )
+    native = np.array(registration.source_to_target)
+    native[:3, 3] /= metres_per_unit
+    record["transform_walk2_to_walk1_map_units"] = native.round(6).tolist()
     report: dict[str, object] = {
         "schema": "ordo.change_report.v1",
         "frames": "positions are metres in walk 1 native world unless 'native'",
@@ -190,6 +234,35 @@ def detect_changes(
                 "walk1": map1.used_default_intrinsics,
                 "walk2": map2.used_default_intrinsics,
             },
+        },
+        "units": {
+            "map_units": map_units,
+            "nominal_metres_per_map_unit": metres_per_unit,
+            "basis": "map is metric"
+            if not scale_unknown
+            else (
+                f"NOMINAL: median camera height above the floor set to "
+                f"{_NOMINAL_CAMERA_HEIGHT_M} m (chest-worn prior); every *_m / "
+                "*_cm field is nominal metres, *_map_units fields are exact"
+            ),
+            "common_frame": common_frame,
+        },
+        "transients": {
+            "person_instances_excluded": [
+                {
+                    "walk": walk,
+                    "instance_id": i.instance_id,
+                    "frame_ids": list(i.frame_ids),
+                }
+                for walk, group in (("walk1", persons1), ("walk2", persons2))
+                for i in group
+            ],
+            "rule": (
+                f"instances of class {sorted(_PERSON_CLASSES)} are not matched; "
+                "geometry clusters within a person instance's extent + 0.5 m, or "
+                "person-shaped (0.9-2.1 m tall along up, <= 1.0 m wide), are "
+                "labelled transient and not counted as scene changes"
+            ),
         },
         "adapter_assumptions": list(ADAPTER_ASSUMPTIONS),
         "thresholds": asdict(t),
@@ -212,6 +285,78 @@ def detect_changes(
     )
     _write_report(output, report, markdown=markdown)
     return report
+
+
+def _nominal_metres_per_unit(walk: WalkMap) -> float:
+    """Scale making the median camera height above the floor 1.4 m.
+
+    Up is first estimated on a copy normalised to a 20 m robust extent, so
+    the 5 cm working voxels are meaningful whatever the SfM unit is.
+    """
+    extent = np.percentile(walk.points_m, 95, axis=0) - np.percentile(
+        walk.points_m, 5, axis=0
+    )
+    provisional = 20.0 / max(float(np.linalg.norm(extent)), 1e-9)
+    cameras = _camera_positions(walk.frames) * provisional
+    up = estimate_up(walk.points_m * provisional, cameras)
+    floor = float(np.percentile(walk.points_m * provisional @ up, 2))
+    height = float(np.median(cameras @ up)) - floor
+    if height <= 0:
+        raise ValueError("cannot infer scale: cameras are not above the floor")
+    return provisional * _NOMINAL_CAMERA_HEIGHT_M / height
+
+
+def _scaled(walk: WalkMap, factor: float) -> WalkMap:
+    frames: list[CameraFrame] = []
+    for frame in walk.frames:
+        pose = np.array(frame.camera_to_world)
+        pose[:3, 3] *= factor
+        pose.setflags(write=False)
+        frames.append(replace(frame, camera_to_world=pose))
+    points = walk.points_m * factor
+    points.setflags(write=False)
+    return replace(walk, points_m=points, frames=tuple(frames))
+
+
+def _scaled_inventory(
+    inventory: tuple[ObjectInstance, ...], factor: float
+) -> tuple[ObjectInstance, ...]:
+    return tuple(
+        replace(
+            i,
+            centroid_m=(
+                i.centroid_m[0] * factor,
+                i.centroid_m[1] * factor,
+                i.centroid_m[2] * factor,
+            ),
+            half_extent_m=i.half_extent_m * factor,
+        )
+        for i in inventory
+    )
+
+
+def _map_units(length_m: float, metres_per_unit: float) -> float:
+    return round(length_m / metres_per_unit, 6) if math.isfinite(length_m) else math.inf
+
+
+def _transient_reason(
+    cluster: dict[str, object],
+    *,
+    up: NDArray[np.float64],
+    person_spheres: list[tuple[NDArray[np.float64], float]],
+) -> str | None:
+    centroid = np.array(cluster["centroid_m"], dtype=np.float64)
+    for centre, radius in person_spheres:
+        if float(np.linalg.norm(centroid - centre)) <= radius + 0.5:
+            return "near a detected person"
+    corners = np.array([cluster["aabb_min_m"], cluster["aabb_max_m"]], dtype=np.float64)
+    span: NDArray[np.float64] = corners[1] - corners[0]
+    along_up = float(span @ up)
+    height = abs(along_up)
+    width = float(np.linalg.norm(span - along_up * up))
+    if 0.9 <= height <= 2.1 and width <= 1.0:
+        return "person-shaped (0.9-2.1 m tall, <= 1.0 m wide)"
+    return None
 
 
 def _camera_positions(frames: tuple[CameraFrame, ...]) -> NDArray[np.float64]:
@@ -532,6 +677,9 @@ def _markdown(
         "Positions are metres in walk 1's world frame. Thresholds were frozen in "
         "code before any input was read (see `thresholds` in the JSON).",
         "",
+        f"Map units: **{record['map_units']}**; metres per map unit "
+        f"{record['nominal_metres_per_map_unit']} (nominal unless the map is metric).",
+        "",
         "## Registration",
         "",
         f"- Status: **{record['status']}**",
@@ -541,6 +689,7 @@ def _markdown(
         f"- Fitness {record['fitness']}, inlier RMSE {record['inlier_rmse_cm']} cm, "
         f"point-to-plane RMSE {record['point_to_plane_rmse_cm']} cm",
         f"- Registration uncertainty: **{_fmt(registration.uncertainty_cm)} cm** "
+        f"= {record['uncertainty_map_units']} map units "
         f"({record['uncertainty_definition']})",
         "",
         "| held-out fold | points | median cm | RMS cm | p90 cm | "
@@ -600,13 +749,15 @@ def _markdown(
         "",
         geometry_method,
         "",
-        "| kind | voxels | above negative control | volume m3 | centroid m |",
-        "|---|---|---|---|---|",
+        "| kind | voxels | above negative control | transient | volume m3 | "
+        "centroid m |",
+        "|---|---|---|---|---|---|",
     ]
     for cluster in clusters:
         lines.append(
             f"| {cluster['kind']} | {cluster['voxels']} | "
-            f"{cluster['above_negative_control']} | {cluster['volume_m3']} | "
+            f"{cluster['above_negative_control']} | {cluster.get('transient')} | "
+            f"{cluster['volume_m3']} | "
             f"{cluster['centroid_m']} |"
         )
     return "\n".join(lines) + "\n"

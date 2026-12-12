@@ -128,11 +128,16 @@ def register_clouds(
     *,
     source_up: NDArray[np.float64],
     target_up: NDArray[np.float64],
+    common_frame: bool = False,
 ) -> Registration:
     """Register ``source_m`` (N, 3) onto ``target_m`` (M, 3); inputs are not modified.
 
     ``*_up`` are each walk's unit up vectors in its own frame (see
     ``estimate_up``). ``yaw_deg`` is the heading change about gravity.
+    With ``common_frame`` (walks already reconstructed in one frame, e.g. a
+    joint SfM) the coarse search is skipped: ICP starts at identity with the
+    fine gates only, and the held-out folds refit from identity too, so the
+    validation still measures how well the shared frame actually agrees.
     Raises ValueError if either cloud has too few points to register.
     """
     level_source, level_target = _levelling(source_up), _levelling(target_up)
@@ -144,8 +149,23 @@ def register_clouds(
     target_normals = _normals(target, target_tree)
 
     best: tuple[float, float, Transform, float, float] | None = None
-    for yaw_deg, score, initial in _coarse_candidates(source, target):
-        refined = _icp(source, target, target_tree, target_normals, initial=initial)
+    if common_frame:
+        # Identity in native frames, expressed in the levelled frames.
+        start = level_target @ np.linalg.inv(level_source)
+        candidates = [(0.0, math.nan, start)]
+        schedule = _ICP_SCHEDULE_M[-2:]
+    else:
+        candidates = _coarse_candidates(source, target)
+        schedule = _ICP_SCHEDULE_M
+    for yaw_deg, score, initial in candidates:
+        refined = _icp(
+            source,
+            target,
+            target_tree,
+            target_normals,
+            initial=initial,
+            schedule=schedule,
+        )
         fitness, _ = _fitness(source, target_tree, refined)
         if best is None or fitness > best[0]:
             best = (fitness, yaw_deg, refined, score, yaw_deg)
@@ -160,8 +180,11 @@ def register_clouds(
             source,
             target,
             full=transform,
-            initial=_yaw_translation(coarse_yaw, transform[:3, 3]),
+            initial=candidates[0][2]
+            if common_frame
+            else _yaw_translation(coarse_yaw, transform[:3, 3]),
             fit_parity=parity,
+            schedule=schedule,
         )
         for parity in (0, 1)
     )
@@ -419,6 +442,7 @@ def _held_out_fold(
     full: Transform,
     initial: Transform,
     fit_parity: int,
+    schedule: tuple[float, ...],
 ) -> HeldOutFold:
     """Refit on one checkerboard parity of both clouds; score the other parity.
 
@@ -449,6 +473,7 @@ def _held_out_fold(
         fit_tree,
         _normals(fit_target, fit_tree),
         initial=initial,
+        schedule=schedule,
     )
     held_tree = cKDTree(held_target)
     residual = _point_to_plane(

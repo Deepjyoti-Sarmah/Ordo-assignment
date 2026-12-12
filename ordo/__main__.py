@@ -46,6 +46,16 @@ def main() -> int:
     # Without inventories only the geometry-level change is reported.
     for name in ("objects1", "objects2"):
         change.add_argument(f"--{name}", type=Path)
+    change.add_argument(
+        "--common-frame",
+        action="store_true",
+        help="walks share one frame (joint SfM): skip coarse registration",
+    )
+    change.add_argument(
+        "--scale-unknown",
+        action="store_true",
+        help="map units are not metres; use a nominal chest-height scale",
+    )
     args = parser.parse_args()
     if args.command == "change":
         return _change(args)
@@ -94,6 +104,8 @@ def _change(args: argparse.Namespace) -> int:
             walk2=walk2,
             objects2=paths["objects2"],
             output=output,
+            common_frame=bool(args.common_frame),
+            scale_unknown=bool(args.scale_unknown),
         )
     except (WalkOutputError, ChangeInputError, OSError) as exc:
         print(f"change: {exc}", file=sys.stderr)

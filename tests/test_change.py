@@ -121,9 +121,11 @@ def _write_walk(
     classes: dict[str, str],
     world_from_true: NDArray[np.float64],
     rng: np.random.Generator,
+    units_per_metre: float = 1.0,
 ) -> tuple[Path, Path]:
     points, seen = _render(poses, boxes, rng)
     points = points @ world_from_true[:3, :3].T + world_from_true[:3, 3]
+    points *= units_per_metre
     map_dir, objects_dir = root / f"{name}-map", root / f"{name}-objects"
     map_dir.mkdir()
     objects_dir.mkdir()
@@ -139,10 +141,11 @@ def _write_walk(
         )
         table["x"], table["y"], table["z"] = points.T
         stream.write(table.tobytes())
-    frames = [
-        {"frame_id": f"{i:06d}", "camera_to_world": (world_from_true @ pose).tolist()}
-        for i, pose in enumerate(poses)
-    ]
+    frames: list[dict[str, object]] = []
+    for i, pose in enumerate(poses):
+        moved = world_from_true @ pose
+        moved[:3, 3] *= units_per_metre
+        frames.append({"frame_id": f"{i:06d}", "camera_to_world": moved.tolist()})
     intrinsics = {
         "fx": FX,
         "fy": FY,
@@ -160,10 +163,10 @@ def _write_walk(
             continue  # a detector cannot report what the walk never saw
         corners = (
             np.array([low, high]) @ world_from_true[:3, :3].T + world_from_true[:3, 3]
-        )
-        centroid = (np.add(low, high) / 2) @ world_from_true[
-            :3, :3
-        ].T + world_from_true[:3, 3]
+        ) * units_per_metre
+        centroid = (
+            (np.add(low, high) / 2) @ world_from_true[:3, :3].T + world_from_true[:3, 3]
+        ) * units_per_metre
         instances.append(
             {
                 "instance_id": instance_id,
@@ -181,6 +184,46 @@ def _write_walk(
         )
     (objects_dir / "inventory.json").write_text(json.dumps({"instances": instances}))
     return map_dir, objects_dir
+
+
+def _run_change(
+    walk1: tuple[Path, Path], walk2: tuple[Path, Path], output: Path, *flags: str
+) -> tuple[Any, str]:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ordo",
+            "change",
+            "--walk1",
+            str(walk1[0]),
+            "--objects1",
+            str(walk1[1]),
+            "--walk2",
+            str(walk2[0]),
+            "--objects2",
+            str(walk2[1]),
+            "--output",
+            str(output),
+            *flags,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    report = json.loads((output / "change_report.json").read_text())
+    return report, (output / "change_report.md").read_text()
+
+
+def _find(report: Any, instance_id: str) -> Any:  # noqa: ANN401 -- decoded JSON
+    for change in report["objects"]:
+        for walk in ("walk1", "walk2"):
+            record = change[walk]
+            if record is not None and record["instance_id"] == instance_id:
+                return change
+    raise AssertionError(f"{instance_id} not in report")
 
 
 class SyntheticChangeTest(unittest.TestCase):
@@ -231,32 +274,7 @@ class SyntheticChangeTest(unittest.TestCase):
             world_from_true=np.linalg.inv(cls.true),
             rng=rng,
         )
-        output = root / "out"
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "ordo",
-                "change",
-                "--walk1",
-                str(walk1[0]),
-                "--objects1",
-                str(walk1[1]),
-                "--walk2",
-                str(walk2[0]),
-                "--objects2",
-                str(walk2[1]),
-                "--output",
-                str(output),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise AssertionError(result.stderr)
-        cls.report = json.loads((output / "change_report.json").read_text())
-        cls.markdown = (output / "change_report.md").read_text()
+        cls.report, cls.markdown = _run_change(walk1, walk2, root / "out")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -409,3 +427,90 @@ class AdapterTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JointSfmFrameTest(unittest.TestCase):
+    """Walks already share one frame in unknown units, with a passer-by.
+
+    Map units are metres x 2.5 (as from SfM). Cameras sit 1.4 m above the
+    floor, matching the nominal-height prior by construction, so this checks
+    the plumbing of nominal scale and map-unit reporting, not the prior.
+    """
+
+    report: Any  # decoded JSON report under test
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            rng = np.random.default_rng(11)
+            classes = {n: c for n, (c, _) in STATIC.items()}
+            classes |= {"box-1": "box", "person-1": "person"}
+            static = {n: box for n, (_, box) in STATIC.items()}
+            poses = [
+                _camera((x, 1.4, z), heading)
+                for x in (1.5, 3.0, 4.5)
+                for z in (1.3, 3.7)
+                for heading in range(0, 360, 45)
+            ]
+            person: Box = ((5.0, 0.0, 1.0), (5.4, 1.75, 1.3))
+            common = {"world_from_true": np.eye(4), "units_per_metre": 2.5}
+            walk1 = _write_walk(
+                root,
+                "walk1",
+                poses=poses,
+                boxes=static | {"box-1": BOX_WALK1},
+                classes=classes,
+                rng=rng,
+                **common,  # pyright: ignore[reportArgumentType]
+            )
+            walk2 = _write_walk(
+                root,
+                "walk2",
+                poses=poses[1:],
+                boxes=static | {"box-1": BOX_WALK2, "person-1": person},
+                classes=classes,
+                rng=rng,
+                **common,  # pyright: ignore[reportArgumentType]
+            )
+            cls.report, _ = _run_change(
+                walk1, walk2, root / "out", "--common-frame", "--scale-unknown"
+            )
+
+    def test_common_frame_stays_identity_and_validates(self) -> None:
+        registration = self.report["registration"]
+        recovered = np.array(registration["transform_walk2_to_walk1_map_units"])
+        self.assertLess(np.abs(recovered - np.eye(4)).max(), 0.02)
+        self.assertEqual(registration["status"], "pass")
+        self.assertTrue(math.isfinite(registration["uncertainty_map_units"]))
+        for fold in registration["held_out"]["folds"]:
+            self.assertGreater(fold["held_out_points"], 100)
+
+    def test_units_are_labelled_nominal(self) -> None:
+        units = self.report["units"]
+        self.assertEqual(units["map_units"], "SfM units (scale unknown)")
+        self.assertIn("NOMINAL", units["basis"])
+        self.assertAlmostEqual(units["nominal_metres_per_map_unit"], 0.4, delta=0.03)
+
+    def test_moved_box_found_in_nominal_metres(self) -> None:
+        change = _find(self.report, "box-1")
+        self.assertEqual(change["status"], "moved")
+        self.assertAlmostEqual(change["displacement_cm"], 80.0, delta=8.0)
+
+    def test_person_is_transient_not_added(self) -> None:
+        statuses = [
+            c["walk2"]["instance_id"] for c in self.report["objects"] if c["walk2"]
+        ]
+        self.assertNotIn("person-1", statuses)
+        excluded = self.report["transients"]["person_instances_excluded"]
+        self.assertEqual([e["instance_id"] for e in excluded], ["person-1"])
+        centre = np.add(np.array([5.0, 0.0, 1.0]), np.array([5.4, 1.75, 1.3])) / 2
+        clusters = self.report["geometry_changes"]["clusters"]
+        near = [
+            c
+            for c in clusters
+            if np.linalg.norm(np.array(c["centroid_m"]) - centre) < 0.6
+        ]
+        self.assertTrue(near, clusters)
+        for cluster in near:
+            self.assertEqual(cluster["transient"], "near a detected person")

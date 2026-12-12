@@ -2,8 +2,12 @@
 
 ```sh
 uv run python -m ordo change --walk1 MAP1 --walk2 MAP2 --output OUT \
-    [--objects1 OBJ1 --objects2 OBJ2]
+    [--objects1 OBJ1 --objects2 OBJ2] [--common-frame] [--scale-unknown]
 ```
+
+Use `--common-frame` when the walks were reconstructed together (for example a joint COLMAP model). It skips the coarse search: ICP starts at identity with only the 10/5 cm gates, and the held-out folds also refit from identity, so validation still measures how well the shared frame agrees. Use `--scale-unknown` for SfM-unit maps. Both walks are then scaled by one **nominal** metres-per-unit factor chosen so walk 1's median camera height above the floor is 1.4 m (a chest-worn prior). With that factor the frozen metric thresholds still apply. Every `*_m`/`*_cm` field is then in nominal metres, and `*_map_units` fields (uncertainty, transform) are exact in map units. The report's `units` block labels which case applies.
+
+**Transients.** Inventory instances of class person/people/pedestrian/human are left out of matching and listed under `transients`. A geometry cluster within a person's extent + 0.5 m, or one that is person-shaped (0.9–2.1 m tall along up, ≤ 1.0 m wide), gets a `transient` reason and does not count as a scene change.
 
 `MAP*` are `ordo map` output dirs. `OBJ*` are `ordo objects` output dirs; leave both out to get geometry-level changes only. `OUT` receives `change_report.json` and `change_report.md`. Only `ordo/walk_outputs.py` reads these formats, and its assumptions are copied into every report.
 
@@ -19,7 +23,7 @@ All thresholds sit in `ordo.change.ChangeThresholds`, were set before any real r
 
 ## Verification
 
-- `tests/test_change.py` builds a ray-cast synthetic room. Walk 2's world is Z-up, yawed 37° and shifted. The test asserts recovery of the transform (< 0.5°, < 3 cm), one `moved` box (80 cm), one `missing` bin in a region walk 2 observed, one `added` cart, one `not_observed` chair in a region walk 2 never viewed, and the unchanged static objects. It also checks the geometry cluster at the removed bin and the adapter formats.
+- `tests/test_change.py` builds a ray-cast synthetic room. Walk 2's world is Z-up, yawed 37° and shifted. The test asserts recovery of the transform (< 0.5°, < 3 cm), one `moved` box (80 cm), one `missing` bin in a region walk 2 observed, one `added` cart, one `not_observed` chair in a region walk 2 never viewed, and the unchanged static objects. It also checks the geometry cluster at the removed bin and the adapter formats. `JointSfmFrameTest` covers `--common-frame --scale-unknown` with map units of 2.5 per metre and a walk-2 passer-by. It asserts identity is kept, the nominal scale is 0.4 m/unit (exact only because the synthetic cameras sit at 1.4 m), the box still classifies as moved, and the person is excluded and its cluster labelled transient.
 - `scripts/change_selftest.py CAPTURE WORK` is a **registration self-test, not a change result**. It splits one capture into overlapping frame ranges, moves the second range's world by a known yaw and translation, runs `ordo map` on both ranges, then runs `ordo change`. On the public Stray Scanner sample `8653a2142b` (frames 0–259 vs 150–411, 73° yaw, (0.8, −0.3, 1.5) m), the recovered transform was off by 0.36° and 0.8 cm, with fitness 0.73, inlier RMSE 2.2 cm, held-out RMS 1.86/1.86 cm, and uncertainty 2.8 cm. On this static negative control the geometry diff still produced 7 clusters of 9–44 voxels. That is reconstruction disagreement between the two ranges, not change, so `negative_control_max_voxels = 44` was frozen from it before any real revisit was evaluated. Each cluster reports `above_negative_control`. The pieces of one capture share drift and sensor state, so this overstates the accuracy to expect across two real walks.
 
 Not verified: real two-walk accuracy, the visibility proxy on real occlusion, and the detection-dependent object statuses on real inventories.
