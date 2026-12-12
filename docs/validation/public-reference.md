@@ -9,3 +9,5 @@ Coordinates are reported as written; no transform, unit conversion, publisher id
 ## Benchmark gate and limitations
 
 Inventory bounds are a sanity check only: bounds alone are not distances and do not establish metric accuracy. Stable endpoint IDs must be commissioned and visible in the independent input before distances can be evaluated. If three disjoint stable endpoint pairs (including one longer than 5 m) cannot be identified in both the reference and independent observations, report the gate as blocked; do not infer endpoints from the bounding box. Freeze endpoints and split before evaluation, keep held-out landmarks out of registration and scale fitting, and report conditioning, occlusion, uncertainty, and incomplete gates. Use method `laser_scan`, never `tape`. A reference-cloud self-measurement is not a reconstruction evaluation. This public benchmark does not replace the original worn capture or its tape checks, and no rights to redistribute dataset media or derivatives are implied.
+
+The evaluation procedure, pose chain and pinned thresholds are in [bonn-benchmark-protocol.md](bonn-benchmark-protocol.md).
