@@ -12,6 +12,7 @@ import json
 import math
 import os
 import platform
+import shutil
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -48,6 +49,7 @@ from ordo.walk_sfm import (
     camera_to_world,
     map_incremental,
     per_image_reprojection_px,
+    refine_with_rigs,
 )
 from ordo.walk_stereo import (
     FisheyeIntrinsics,
@@ -94,6 +96,7 @@ class SfmOptions:
     voxel_fraction_of_baseline: float = 0.2
     min_view_support: int = 2
     write_blurred_frames: bool = False
+    rig_refine: bool = True
 
 
 def run_sfm(
@@ -128,12 +131,38 @@ def run_sfm(
     reprojection = per_image_reprojection_px(joint)
     registered = {joint.image(i).name: i for i in joint.reg_image_ids()}
 
-    extrinsics: dict[str, StereoExtrinsics] = {}
-    for walk in walks:
-        if walk.layout == "sbs":
-            pairs = _stereo_pose_pairs(joint, registered, walk, frames[walk.name])
-            if len(pairs) >= 2:
-                extrinsics[walk.name] = stereo_extrinsics(pairs)
+    unconstrained = _all_extrinsics(joint, registered, walks, frames)
+    extrinsics = unconstrained
+    rig_report: dict[str, JsonValue] = {"status": "not run"}
+    if options.rig_refine and unconstrained:
+        t = time.perf_counter()
+        stereo = [
+            StereoPair(left=prefixes(w)["left"], right=prefixes(w)["right"])
+            for w in walks
+            if w.name in unconstrained
+        ]
+        try:
+            joint = _rig_stage(joint, work=work, stereo=stereo)
+        except (RuntimeError, ValueError) as exc:
+            rig_report = {
+                "status": "failed; unconstrained model used",
+                "error": str(exc),
+            }
+        else:
+            reprojection = per_image_reprojection_px(joint)
+            registered = {joint.image(i).name: i for i in joint.reg_image_ids()}
+            extrinsics = _all_extrinsics(joint, registered, walks, frames)
+            rig_report = {
+                "status": "refined",
+                "method": (
+                    "pycolmap.apply_rig_config with sensor_from_rig initialised from the "
+                    "unconstrained model (left = reference sensor), then one global bundle "
+                    "adjustment refining rig extrinsics, poses, points and intrinsics"
+                ),
+                "registered_images": joint.num_reg_images(),
+                "mean_reprojection_error_px": joint.compute_mean_reprojection_error(),
+            }
+        stage_s["rig_refinement_this_run"] = time.perf_counter() - t
     scale = _scale(options, extrinsics)
 
     t = time.perf_counter()
@@ -266,6 +295,10 @@ def run_sfm(
             "stereo_extrinsics": None
             if walk.name not in extrinsics
             else _plain(asdict(extrinsics[walk.name])),
+            "stereo_extrinsics_unconstrained": None
+            if walk.name not in unconstrained
+            else _plain(asdict(unconstrained[walk.name])),
+            "rig_refinement": rig_report,
             "split_check": frames[walk.name].get("split_checks", None),
             "dense": dense_report,
             "cloud": _cloud_stats(cloud),
@@ -330,6 +363,10 @@ def run_sfm(
         },
         "walks": walk_reports,
         "stereo_extrinsics": {k: _plain(asdict(v)) for k, v in extrinsics.items()},
+        "stereo_extrinsics_unconstrained": {
+            k: _plain(asdict(v)) for k, v in unconstrained.items()
+        },
+        "rig_refinement": rig_report,
         "stereo_baseline_ratio": _baseline_ratio(extrinsics),
         "cloud": _cloud_stats(joint_out),
         "stage_runtime_s": stage_s,
@@ -525,6 +562,36 @@ def _mapping_stage(
         json.dumps({"models": len(models), "runtime_s": runtime}), encoding="utf-8"
     )
     return models, runtime
+
+
+def _all_extrinsics(
+    model: pycolmap.Reconstruction,
+    registered: dict[str, int],
+    walks: Sequence[WalkInput],
+    frames: dict[str, dict[str, JsonValue]],
+) -> dict[str, StereoExtrinsics]:
+    result: dict[str, StereoExtrinsics] = {}
+    for walk in walks:
+        if walk.layout == "sbs":
+            pairs = _stereo_pose_pairs(model, registered, walk, frames[walk.name])
+            if len(pairs) >= 2:
+                result[walk.name] = stereo_extrinsics(pairs)
+    return result
+
+
+def _rig_stage(
+    model: pycolmap.Reconstruction, *, work: Path, stereo: list[StereoPair]
+) -> pycolmap.Reconstruction:
+    target = work / "sparse_rig"
+    if (target / "done.json").is_file():
+        return pycolmap.Reconstruction(str(target))
+    copy = work / "rig.db"
+    shutil.copyfile(work / "joint.db", copy)
+    refined = refine_with_rigs(model, database=copy, stereo=stereo)
+    target.mkdir(parents=True, exist_ok=True)
+    refined.write(str(target))  # pyright: ignore[reportUnknownMemberType]
+    (target / "done.json").write_text("{}", encoding="utf-8")
+    return refined
 
 
 def _stereo_pose_pairs(

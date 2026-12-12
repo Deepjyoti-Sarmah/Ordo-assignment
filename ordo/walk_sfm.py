@@ -267,3 +267,42 @@ def per_image_reprojection_px(
         error = np.linalg.norm(projected - uv, axis=1)
         result[image.name] = (float(np.nanmean(error)), len(observed))
     return result
+
+
+def refine_with_rigs(
+    model: pycolmap.Reconstruction,
+    *,
+    database: Path,
+    stereo: Sequence[StereoPair],
+) -> pycolmap.Reconstruction:
+    """Return a copy of `model` with each stereo pair as a rig, bundle-adjusted.
+
+    COLMAP cannot map a rig whose extrinsics are unknown, so this is the
+    documented two-pass route: the unconstrained model supplies initial
+    sensor-from-rig poses (left is the reference sensor), frames are grouped
+    by identical file names under the two prefixes, and one bundle
+    adjustment refines poses, points, intrinsics and the rig extrinsics.
+    `database` is modified (rigs and frames rewritten), so pass a copy.
+    """
+    configs: list[pycolmap.RigConfig] = []
+    for pair in stereo:
+        left = pycolmap.RigConfigCamera()
+        left.ref_sensor = True
+        left.image_prefix = pair.left + "/"
+        right = pycolmap.RigConfigCamera()
+        right.image_prefix = pair.right + "/"
+        config = pycolmap.RigConfig()
+        config.cameras = [left, right]
+        configs.append(config)
+    refined = pycolmap.Reconstruction(model)
+    db = pycolmap.Database.open(str(database))  # pyright: ignore[reportUnknownMemberType]
+    try:
+        pycolmap.apply_rig_config(configs, db, refined)
+    finally:
+        db.close()
+    options = pycolmap.BundleAdjustmentOptions()
+    options.refine_principal_point = False
+    options.refine_sensor_from_rig = True
+    options.print_summary = False
+    pycolmap.bundle_adjustment(refined, options)
+    return refined
