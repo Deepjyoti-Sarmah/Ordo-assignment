@@ -63,12 +63,14 @@ def render_top_down(
     basis: PlanBasis,
     height_window_m: tuple[float, float],
     title: str,
+    unit_label: str = "m",
 ) -> TopDownImage:
     """Write a PNG viewed from +up: the highest in-window point colours each cell.
 
     Points outside `height_window_m` (e.g. ceiling) are not drawn. Without
     colours, cells are shaded by height. Draws the path (start green, end red)
-    and a metre scale bar.
+    and a scale bar labelled in `unit_label` (inputs in other units, e.g.
+    unscaled SfM units, keep the `_m` parameter names but must say so here).
     """
     axes = np.array([basis.right, basis.forward, basis.up])
     plan = points_m @ axes.T
@@ -123,7 +125,9 @@ def render_top_down(
     bar_px = int(round(bar_m / pixel_m))
     x0, y0 = _MARGIN_PX, height - _MARGIN_PX // 2
     draw.rectangle((x0, y0 - 4, x0 + bar_px, y0), fill=(255, 255, 255))
-    draw.text((x0 + bar_px + 8, y0 - 12), f"{bar_m:g} m", fill=(255, 255, 255))
+    draw.text(
+        (x0 + bar_px + 8, y0 - 12), f"{bar_m:g} {unit_label}", fill=(255, 255, 255)
+    )
     draw.text((_MARGIN_PX, 12), title, fill=(255, 255, 255))
     image.save(path, format="PNG")
     return TopDownImage(

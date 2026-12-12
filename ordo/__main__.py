@@ -9,6 +9,7 @@ from ordo.capture import CaptureError
 from ordo.mapping import MapOptions, map_capture
 from ordo.reconstruction import reconstruct
 from ordo.video import VideoError
+from ordo.walk_cli import SFM_DESCRIPTION, SFM_HELP, add_sfm_arguments, run_sfm_command
 
 
 def main() -> int:
@@ -36,7 +37,12 @@ def main() -> int:
         "--min-view-support", type=int, default=defaults.min_view_support
     )
     mapper.add_argument("--max-depth-m", type=float, default=defaults.max_depth_m)
+    add_sfm_arguments(
+        commands.add_parser("sfm", help=SFM_HELP, description=SFM_DESCRIPTION)
+    )
     args = parser.parse_args()
+    if args.command == "sfm":
+        return run_sfm_command(args)
     capture: object = args.capture
     output: object = args.output
     if not isinstance(capture, Path) or not isinstance(output, Path):
