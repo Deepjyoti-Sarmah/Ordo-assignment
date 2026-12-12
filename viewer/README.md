@@ -6,4 +6,4 @@ A labeled synthetic demo is shown at startup. Choose a `.ply` to load ASCII or b
 
 Manifest shape: `{ "version":1, "title":"...", "up_axis":"y", "path_m":[[0,0,0]], "objects":[{"id":"x","label":"Object","position_m":[0,0,0],"evidence":[{"frame_id":1,"caption":"..."}]}] }`. `path_m` and `objects` may be omitted. Coordinates are metres; paths/markers use the declared axis convention as input without automatic axis conversion.
 
-PLY parsing materializes vertices in browser memory; very large files may exhaust memory. Inputs are validated and malformed files report a status error. No capture media is bundled.
+PLY parsing materializes vertices in browser memory; point rendering is deterministically decimated to at most 1,000,000 evenly sampled vertices. Large inputs may still exhaust memory during parsing. Inputs are validated and malformed files report a status error. No capture media is bundled.
