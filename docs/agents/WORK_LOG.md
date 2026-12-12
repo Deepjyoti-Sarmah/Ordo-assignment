@@ -66,3 +66,12 @@ Entry format:
     - Objects (store vocabulary): mono 84, GS 50, RS 41 supported instances.
     - Change: cloud diff dominated by density (largest mono-vs-GS cluster 18 m); object pairs give 15–21 `moved` shelf sections each and nothing `unchanged`. Reported as no usable result, no change claimed.
   - Not verified: metric scale, pose accuracy, detector recall, whether the store changed between walks (videos have no recording time).
+
+- **2026-12-12 21:40 UTC · orchestrator · score-gap tickets T1–T5** — Spec `1e3c94e`; opencv-python-headless pinned to 5.1 so a default sync type-checks (`d4d08e6`). Pi (Herdr) and Claude workers in isolated worktrees; each merge checked with ruff, format, strict pyright, dataset and full tests under `pipefail`.
+  - T1 Bonn distances (`1438e97`, Claude): laser-frozen boxes; five clean distances, two over 5 m (−2.1 and −7.6 cm). The earlier −14.4 cm corner figure was not reproduced; correction note added to `bonn-run.md`.
+  - T2 Bonn drift (`6e9673e`, Pi approved): RGB-D odometry against mocap; box sequence 1.22 m endpoint drift, 1.545 m vs 0.299 m at the return; static tracked 4.6 s.
+  - T3 change anchors (`022d69e`, Pi approved): structural classes measure localisation noise; supermarket pairs report no moved shelf sections; Bonn result unchanged.
+  - T4 object instances (`2c34a91`, Claude after Pi rejection): orientation-independent shelving runs (`ShelvingRun` type) and duplicate audit. Straightness limit set after seeing real data. Remerged inventories: mono 84→26, GS 50→16, RS 41→10.
+  - T5 dataset SfM (`56a4017`, Claude after Pi rejection): loader verifies the four supermarket walks and three inventories; contradictory unit declarations are rejected.
+  - Write-up and walkthrough updated and trimmed to 1,244 words. Final checks: 218 tests, dataset tests, ruff, format, pyright clean.
+  - Not verified: metric scale of Ordo's map, merged runs against real shelving, detector rerun with the expanded vocabulary.
