@@ -14,7 +14,7 @@ One **scene** is one walk through one space. It is the files written by `ordo ma
 | `report.json`, `topdown.png`, `trajectory.csv` | Floor fit, coverage, timings, the plan view and the camera path. |
 | `change_report.json` (per pair of walks) | Registration residuals, frozen thresholds and each change cluster with its kind, size, location and transient flag. |
 
-`python dataset/verify.py <scene.json>` checks a manifest against the schema and the loader's rules. There is no single export command yet. A scene is the set of files above, written into one folder.
+`python dataset/verify.py <scene.json>` checks a manifest against the schema and the loader's rules. The loader (`dataset/scene.py`) reads only the manifest: title, up axis, camera positions and objects. Per-frame poses, intrinsics, timestamps and depth paths are in `ledger.json`, which has no loader yet. Points are in `cloud.ply`, which is plain PLY. There is no single export command yet. A scene is the set of files above, written into one folder.
 
 ## Sources
 
@@ -29,7 +29,7 @@ Public data keeps its own licence: LaMAR is CC BY-SA 4.0; check Bonn's terms on 
 
 ## Method
 
-Each depth frame is paired with a raw RGB video sample by frame ID. A per-capture image test confirms the pairing before any colour is applied. Depth is back-projected through recorded poses with no pose refinement, then fused into voxels kept only if seen from at least two views. The floor is fitted by RANSAC rather than taken from an assumed axis.
+Each depth frame is paired with a raw RGB video sample by frame ID, and a per-capture image test checks the pairing. `ordo map` colours the cloud only when that test passes. `ordo objects` records the test's status but still runs if it fails, so check `inventory.pairing.status` before using its results. Depth is back-projected through recorded poses with no pose refinement, then fused into voxels kept only if seen from at least two views. The floor is fitted by RANSAC rather than taken from an assumed axis.
 
 Objects come from YOLO detections:
 - the sample uses COCO classes
@@ -50,4 +50,4 @@ Detections are located in 3D through depth, or through the SfM cloud with a fish
 
 ## Privacy
 
-Raw recordings never enter Git, issues, logs or CI. Before any evidence image is encoded, every person found by either of two detectors is blurred in memory: the primary model, plus a COCO person model. A person missed by both detectors would stay unblurred. Only blurred frames and crops reach the dataset and viewer. Faces are covered by the person blur; there is no separate face detector. No blurred output has had independent human review.
+Raw recordings never enter Git, issues, logs or CI. Before any evidence image is encoded, every person found by either of two detectors is blurred in memory: the primary model, plus a COCO person model. A person missed by both detectors would stay unblurred. `ordo objects` also colours `context.ply` from the blurred frames. `ordo map` does not: its `cloud.ply` keeps raw colours, so a person in a walk keeps their colours there at point-cloud resolution. Strip or recolour those clouds before sharing a walk with people in it. Faces are covered by the person blur; there is no separate face detector. No blurred output has had independent human review.

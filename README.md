@@ -54,7 +54,7 @@ uv run --locked python -m ordo change \
   --common-frame --output out/bonn/change
 ```
 
-Thresholds are fixed in code and were set from a static control before each Bonn run. The method and the control are described in [docs/validation/change.md](docs/validation/change.md).
+Thresholds are fixed in code. The noise threshold comes from a static control, re-measured before the final Bonn run. The method itself was redesigned after the first Bonn result, so Bonn is not a blind test. The full sequence is in [docs/validation/change.md](docs/validation/change.md).
 
 **Head-worn walk (LaMAR).** See [docs/capture/lamar.md](docs/capture/lamar.md).
 
@@ -74,7 +74,7 @@ Open the printed local URL. Choose a `cloud.ply` from a `map` output. Optionally
 
 ## Privacy
 
-Raw recordings, including Ordo's footage, never enter Git, issues, logs or CI. `ordo objects` blurs every detected person in memory before any image is written. Two person detectors run, and a person found by either is blurred. Only blurred crops reach the dataset and the viewer. Details: [docs/validation/redacted-evidence.md](docs/validation/redacted-evidence.md).
+Raw recordings, including Ordo's footage, never enter Git, issues, logs or CI. `ordo objects` blurs every detected person in memory before any image is written. Two person detectors run, and a person found by either is blurred. Evidence frames and crops are always blurred. Point-cloud colours are a gap: `ordo objects` colours `context.ply` from blurred frames, but `ordo map` colours `cloud.ply` from raw frames, since it runs no person detector. A person in a map walk keeps their colours in that cloud, at point-cloud resolution. Details: [docs/validation/redacted-evidence.md](docs/validation/redacted-evidence.md).
 
 ## How this was built
 

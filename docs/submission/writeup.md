@@ -20,13 +20,13 @@ My own phone clips and Ordo's footage stay out of the repository.
 
 **Depth estimated from video is too coarse for measurement.** Depth Anything V2, scale-fitted to the AR poses, is 38 cm off LiDAR at the median, about 17%.
 
-**Accuracy against a laser scan.** I had no tape access to Ordo's store, so I used Bonn's Leica scan, with thresholds fixed before the run. The box walk scores 1.68 cm median and 5.66 cm p90 against the laser, which passes the 3 / 8 cm gates. The static walk scores 3.08 / 11.54 cm and fails. A 5.29 m corner-to-corner distance comes out 14.4 cm (2.7%) short: the map is about 3% small, a cause I have not isolated. ([Bonn run](../validation/bonn-run.md)) `[PENDING: baseline-scaled check on Ordo's map]`
+**Accuracy against a laser scan.** I had no tape access to Ordo's store, so I used Bonn's Leica scan, with thresholds fixed before the run. The box walk scores 1.68 cm median and 5.66 cm p90 against the laser, which passes the 3 / 8 cm gates. The static walk scores 3.08 / 11.54 cm and fails. A 5.29 m corner-to-corner distance comes out 14.4 cm (2.7%) short: the map is about 3% small, a cause I have not isolated. That is one checked distance; the brief asks for three, and I could only identify one pair of corners in both the map and the laser section. ([Bonn run](../validation/bonn-run.md)) `[PENDING: baseline-scaled check on Ordo's map]`
 
 **Drift.** A 121.6 m LaMAR head-worn walk ends 6.4 cm from its start. Nothing independent confirms the wearer returned to the same spot, so I don't report that gap as drift. The other session shows the failure: the headset's tracking split into 74 pieces, the longest 7 s. The fixes are place recognition with loop closure inside a walk, and registering each new walk to the site map rather than chaining walks.
 
 **Objects.** Detections are back-projected through depth and pose. They are merged across frames when they share a class and lie within 0.5 m, unless both appear in the same frame. Objects seen in only one frame are dropped. The LiDAR walk gives 32 instances in 11 classes. One error found on review: a tall cabinet labelled "refrigerator". `[PENDING: supermarket inventory]` ([objects](../objects.md))
 
-**Change.** On Bonn, the first version flagged only the person carrying the box. After two fixes the person is labelled transient: a voxel its own walk later saw through. The box then appears as its own cluster within a few centimetres of where the depth frames place it. The fixes were to compare floor-level points against bare floor seen beneath them, and the transient label. At 54 voxels the box is still below the 57-voxel noise level measured on a walk compared with itself, so the report doesn't claim it. Registration also fails its overlap gate, with fitness 0.24 against 0.30. ([change](../validation/change.md)) `[PENDING: supermarket walks]`
+**Change.** On Bonn, the first version flagged only the person carrying the box. After two fixes the person is labelled transient: a voxel its own walk later saw through. The box then appears as its own cluster within a few centimetres of where the depth frames place it. The fixes were to compare floor-level points against bare floor seen beneath them, and the transient label. At 54 voxels the box is still below the 57-voxel noise level measured on a walk compared with itself, so the report doesn't claim it. Registration also fails its overlap gate, with fitness 0.24 against 0.30. I redesigned the method after seeing the first Bonn result, so Bonn is no longer a blind test. ([change](../validation/change.md)) `[PENDING: supermarket walks]`
 
 ## 2. Hardware feedback
 
@@ -65,4 +65,4 @@ Cost scales with keyframes: about 7 M a week, roughly 40 GPU-hours of detection 
 
 ## Limitations
 
-Metric accuracy is verified only on public data. Ordo's map is in arbitrary units until the stereo baseline is known. No detection or change has had independent human review beyond my spot checks.
+Metric accuracy is verified only on public data, with one checked distance rather than three. Map point clouds (`cloud.ply`) are not person-blurred; only evidence frames and the objects cloud are. Ordo's map is in arbitrary units until the stereo baseline is known. No detection or change has had independent human review beyond my spot checks.
