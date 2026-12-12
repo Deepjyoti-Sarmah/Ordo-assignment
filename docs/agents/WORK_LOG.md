@@ -55,3 +55,14 @@ Entry format:
     - Bonn change v3: person labelled transient. Box localised as a 54-voxel cluster, below the frozen 57-voxel control. Registration gate fails on fitness 0.24; rejected ICP update 61.3 cm.
   - Write-up (`6548ad1`) and README (`1abe9b0`) updated.
   - Supermarket joint SfM is running (feature matching done, 2,173 images); no walk outputs yet. Not pushed.
+
+- **2026-12-12 19:25 UTC · orchestrator · supermarket results and third integration wave** — Local commits after `b78ad4c`, each checked with ruff, format, strict pyright and tests under `pipefail`.
+  - Review fixes: context cloud coloured from the blurred frame (`6746edd`; it also swept in the inventory `k_size` change, noted in `cd5e3a5`), `--scale-unknown` needs `--common-frame` and LaMAR writes `calibration_size.json` (`cd5e3a5`), docs disclosures (`6992c10`), `ordo map --blur-people` (`cc795cb`). Pushed to `origin/integration/first-reconstruction` at `cc795cb` as a draft backup at user request.
+  - Change on `ordo sfm` output (`476d2db`): reads the ledger's reference view (fisheye fx/fy/cx/cy as pinhole) and its declared +Z-up floor frame; the sparse mono cloud had given an up 38° off vertical.
+  - Merged `ordo sfm` (`6fbf48f`, branch head `1c4436e`): conflicts in `__main__.py`, `pyproject.toml`, `uv.lock` resolved as unions; `return 0` count unchanged; 180 tests pass. `uv sync` during the merge removed the detect group while two objects runs used `.venv`; reinstalled at once, and both runs finished without errors.
+  - Change (`a11f0eb`): `read_inventory` accepts `ordo objects` output (it had never run on a real inventory; half extents silently read 0). Under `--common-frame`, fitness is reported but not gated, decided after seeing supermarket fitness 0.06. Bonn rerun: clusters identical, status now pass.
+  - Verified runs (outputs in ignored `.orchestration/`):
+    - Joint SfM: 2,173/2,173 images, 1.17 px; rig-constrained reprojection GS 1.17 px vs RS 1.73 px.
+    - Objects (store vocabulary): mono 84, GS 50, RS 41 supported instances.
+    - Change: cloud diff dominated by density (largest mono-vs-GS cluster 18 m); object pairs give 15–21 `moved` shelf sections each and nothing `unchanged`. Reported as no usable result, no change claimed.
+  - Not verified: metric scale, pose accuracy, detector recall, whether the store changed between walks (videos have no recording time).

@@ -56,6 +56,6 @@ Two adapter fixes were needed before change ran on `ordo sfm` output: poses are 
 Results (nominal metres, 1.4 m camera-height prior):
 
 - **Cloud diff:** not usable. Most voxels "appear" wherever only the denser cloud reached; mono vs global shutter's largest cluster spans 18 m. The two dense stereo walks still give 37 clusters above the control. None is reported as a change.
-- **Objects:** see the write-up for the final counts. Every `moved` result is a shelf section. A "shelf section" box is an arbitrary slice of continuous shelving, so each walk slices it differently; these are detection artefacts, not moves.
+- **Objects** (inventories of 84 mono, 50 global-shutter and 41 rolling-shutter instances): mono vs GS 19 moved, 3 added, 58 inconclusive, 35 not observed; mono vs RS 21 moved, 59 inconclusive, 24 not observed; GS vs RS 15 moved, 53 inconclusive, 8 not observed. Nothing is `unchanged`. Every `moved` result is a shelf section, displaced 18 cm to 1.9 m nominal. A "shelf section" box is an arbitrary slice of continuous shelving, so each walk slices it differently; these are detection artefacts, not moves.
 - **No ground truth.** The videos carry no recording time, and I don't know whether anything in the store changed between walks.
 
