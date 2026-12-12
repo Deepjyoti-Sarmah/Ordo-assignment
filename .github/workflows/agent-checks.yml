@@ -18,9 +18,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Test agent runner
-        run: python3 -m unittest discover -s tests -v
+        run: python3 -m unittest discover -s tests -p test_agents.py -v
       - name: Verify append-only work log
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/check_work_log.py "$BASE_SHA" HEAD
+
+  reconstruction:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: pipx install uv==0.9.16
+      - name: Test generated fixtures and agent runner
+        run: uv run --locked --python 3.13 python -m unittest discover -s tests -v
+      - name: Lint
+        run: uv run --locked --python 3.13 ruff check
+      - name: Check formatting
+        run: uv run --locked --python 3.13 ruff format --check
+      - name: Type check
+        run: uv run --locked --python 3.13 pyright
