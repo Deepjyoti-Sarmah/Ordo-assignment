@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 
 from ordo.capture import CaptureError
+from ordo.change import ChangeInputError, detect_changes
 from ordo.depth_estimation import SCALE_MODES, ScaleMode, estimate_capture_depth
 from ordo.depth_model import MODEL_CHOICES, DepthModelError, load_depth_anything
-from ordo.change import ChangeInputError, detect_changes
 from ordo.mapping import MapOptions, map_capture
 from ordo.multiscan import convert_multiscan
 from ordo.reconstruction import reconstruct
