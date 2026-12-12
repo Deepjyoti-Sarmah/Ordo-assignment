@@ -64,6 +64,8 @@ include = [
     "tests/test_bonn_drift.py",
     "scripts/remerge_inventory.py",
     "tests/test_remerge_inventory.py",
+    "scripts/benchmark/hardware_evidence.py",
+    "tests/test_hardware_evidence.py",
     "pyproject.toml",
 ]
 
@@ -95,6 +97,8 @@ include = [
     "tests/test_bonn_drift.py",
     "scripts/remerge_inventory.py",
     "tests/test_remerge_inventory.py",
+    "scripts/benchmark/hardware_evidence.py",
+    "tests/test_hardware_evidence.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
