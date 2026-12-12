@@ -1,0 +1,17 @@
+{
+  "frame": "Bonn laser ground-truth section frame, metres; +Y up (floor near y=0, ceiling near y=3.2)",
+  "derived_from": "axis histograms and orthographic density views of the laser section only (no map cloud consulted); frozen before any static-sequence evaluation",
+  "planes": {
+    "left_wall": [[-2.90, 1.20, -4.80], [-2.72, 2.90, -1.40]],
+    "right_wall": [[2.42, 1.20, -4.80], [2.56, 2.90, -1.40]],
+    "back_wall": [[-2.50, 1.20, -5.08], [2.20, 2.90, -4.95]],
+    "floor": [[-1.50, -0.06, -4.00], [1.50, 0.05, -1.40]],
+    "ceiling": [[-2.50, 3.12, -4.80], [2.20, 3.32, -1.40]]
+  },
+  "corners": {
+    "A_floor_left_back": ["floor", "left_wall", "back_wall"],
+    "B_floor_right_back": ["floor", "right_wall", "back_wall"],
+    "C_ceiling_left_back": ["ceiling", "left_wall", "back_wall"],
+    "D_ceiling_right_back": ["ceiling", "right_wall", "back_wall"]
+  }
+}

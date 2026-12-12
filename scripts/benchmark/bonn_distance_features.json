@@ -1,0 +1,49 @@
+{
+  "frame": "Bonn laser ground-truth section frame, metres; +Y up (floor near y=0, ceiling near y=3.2). The before and after maps are in this frame through the publisher's pose chain.",
+  "derived_from": "Axis histograms (1 and 2 cm bins) and orthographic density grids of the laser section only, subsampled 1 in 50. Map clouds were consulted only for coverage extents (occupancy grids), never for plane positions or residuals. Frozen before any map-side plane was fitted.",
+  "box_rule": "Each plane box spans the laser plane's histogram peak +/-0.10 m along its normal and, across the plane, a region of that surface free of other laser structure. The 0.10 m half-thickness was chosen knowing the ~7 cm wall offsets already published in docs/validation/bonn-run.md, so a map plane displaced by that much is not cut by its box.",
+  "fit": {
+    "laser_stride": 5,
+    "ransac_threshold_m": 0.02,
+    "ransac_iterations": 500,
+    "ransac_max_points": 200000,
+    "refit_rounds": 2,
+    "seed": 0,
+    "min_inliers": 500,
+    "min_inlier_fraction": 0.25,
+    "max_normal_angle_to_laser_deg": 10.0,
+    "max_pair_angle_deg": 10.0,
+    "max_corner_condition": 10.0
+  },
+  "planes": {
+    "floor": {"box": [[-1.50, -0.10, -4.00], [1.50, 0.10, -1.40]], "laser_peak_m": 0.00},
+    "left_wall": {"box": [[-2.88, 1.20, -4.80], [-2.68, 2.90, -1.40]], "laser_peak_m": -2.78},
+    "right_wall": {"box": [[2.41, 1.20, -4.80], [2.61, 2.90, -1.40]], "laser_peak_m": 2.51},
+    "back_wall": {"box": [[-2.50, 1.20, -5.11], [2.20, 2.90, -4.91]], "laser_peak_m": -5.01},
+    "desk_left_top": {"box": [[-1.30, 0.62, -4.90], [-0.40, 0.82, -4.20]], "laser_peak_m": 0.72},
+    "desk_right_top": {"box": [[0.20, 0.64, -4.90], [1.30, 0.84, -4.20]], "laser_peak_m": 0.74},
+    "cabinet_side": {"box": [[1.89, 0.30, -3.90], [2.09, 1.70, -2.30]], "laser_peak_m": 1.99},
+    "cabinet_front": {"box": [[2.05, 0.30, -2.23], [2.40, 1.70, -2.03]], "laser_peak_m": -2.13},
+    "legacy_left_wall": {"box": [[-2.90, 1.20, -4.80], [-2.72, 2.90, -1.40]], "laser_peak_m": -2.78},
+    "legacy_right_wall": {"box": [[2.42, 1.20, -4.80], [2.56, 2.90, -1.40]], "laser_peak_m": 2.51},
+    "legacy_back_wall": {"box": [[-2.50, 1.20, -5.08], [2.20, 2.90, -4.95]], "laser_peak_m": -5.01},
+    "legacy_floor": {"box": [[-1.50, -0.06, -4.00], [1.50, 0.05, -1.40]], "laser_peak_m": 0.00}
+  },
+  "corners": {
+    "A_floor_left_back": ["floor", "left_wall", "back_wall"],
+    "B_floor_right_back": ["floor", "right_wall", "back_wall"],
+    "A_legacy_boxes": ["legacy_floor", "legacy_left_wall", "legacy_back_wall"],
+    "B_legacy_boxes": ["legacy_floor", "legacy_right_wall", "legacy_back_wall"]
+  },
+  "distances": [
+    {"id": "D1", "kind": "plane_separation", "a": {"feature": "left_wall", "map": "before"}, "b": {"feature": "right_wall", "map": "after"}, "anchor_xyz_m": [-0.14, 2.05, -3.10], "note": "room width; cross-map"},
+    {"id": "D2", "kind": "corner_corner", "a": {"feature": "A_floor_left_back", "map": "before"}, "b": {"feature": "B_floor_right_back", "map": "after"}, "note": "room corners; cross-map"},
+    {"id": "D3", "kind": "plane_separation", "a": {"feature": "floor", "map": "before"}, "b": {"feature": "desk_left_top", "map": "before"}, "anchor_xyz_m": [-0.85, 0.72, -4.55], "note": "desk height; single map"},
+    {"id": "D4", "kind": "plane_separation", "a": {"feature": "floor", "map": "after"}, "b": {"feature": "desk_right_top", "map": "after"}, "anchor_xyz_m": [0.75, 0.74, -4.55], "note": "desk height; single map"},
+    {"id": "D5", "kind": "plane_separation", "a": {"feature": "floor", "map": "after"}, "b": {"feature": "desk_left_top", "map": "after"}, "anchor_xyz_m": [-0.85, 0.72, -4.55], "note": "desk height; single map"},
+    {"id": "D6", "kind": "plane_separation", "a": {"feature": "back_wall", "map": "after"}, "b": {"feature": "cabinet_front", "map": "after"}, "anchor_xyz_m": [2.225, 1.00, -2.13], "note": "back wall to cabinet front; single map"},
+    {"id": "D7", "kind": "plane_separation", "a": {"feature": "cabinet_side", "map": "after"}, "b": {"feature": "right_wall", "map": "after"}, "anchor_xyz_m": [1.99, 1.00, -3.10], "note": "cabinet side to right wall; single map"},
+    {"id": "D8", "kind": "plane_separation", "a": {"feature": "left_wall", "map": "before"}, "b": {"feature": "cabinet_side", "map": "after"}, "anchor_xyz_m": [1.99, 1.00, -3.10], "note": "left wall to cabinet side; cross-map"},
+    {"id": "R1", "kind": "corner_corner", "a": {"feature": "A_legacy_boxes", "map": "before"}, "b": {"feature": "B_legacy_boxes", "map": "after"}, "note": "reproduction check of the published A-B pair with the boxes frozen in 4e947c4; RANSAC fit instead of trimmed least squares"}
+  ]
+}

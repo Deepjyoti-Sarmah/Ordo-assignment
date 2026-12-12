@@ -1,0 +1,118 @@
+[project]
+name = "ordo"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "numpy>=2.4,<3",
+    "opencv-python-headless>=5.1,<6",
+    "pillow>=12,<13",
+    "pycolmap==4.2.1",
+    "scipy>=1.16,<2",
+]
+
+[project.optional-dependencies]
+# Monocular depth estimation only; tests use a fake estimator and never load it.
+depth = ["torch>=2.9,<3", "transformers>=4.57,<5"]
+
+[dependency-groups]
+detect = [
+    "torch==2.15.0",
+    "torchvision==0.29.2",
+    "ultralytics==8.3.253",
+]
+dev = [
+    "jsonschema>=4.26.0",
+    "pyright>=1.1.408,<2",
+    "ruff>=0.15,<1",
+    "scipy-stubs>=1.16",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+# CPU wheels keep the optional depth extra and detect group free of CUDA runtime downloads.
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+# Agent worktrees and local evidence live inside the checkout but are not project code.
+extend-exclude = [".claude", ".orchestration"]
+include = [
+    "ordo/**/*.py",
+    "tests/test_reconstruction.py",
+    "tests/test_map.py",
+    "tests/test_depth.py",
+    "tests/test_change.py",
+    "tests/test_objects.py",
+    "scripts/change_selftest.py",
+    "scripts/benchmark/bonn_observations.py",
+    "tests/test_bonn_observations.py",
+    "tests/test_lamar.py",
+    "tests/test_walk_objects.py",
+    "tests/test_map_redaction.py",
+    "tests/test_walk_*.py",
+    "tests/test_sfm_outputs.py",
+    "scripts/benchmark/bonn_distances.py",
+    "tests/test_bonn_distances.py",
+    "dataset/scene.py",
+    "dataset/verify.py",
+    "dataset/test_scene.py",
+    "scripts/benchmark/bonn_drift.py",
+    "tests/test_bonn_drift.py",
+    "scripts/remerge_inventory.py",
+    "tests/test_remerge_inventory.py",
+    "scripts/benchmark/hardware_evidence.py",
+    "tests/test_hardware_evidence.py",
+    "scripts/benchmark/scale_priors.py",
+    "tests/test_scale_priors.py",
+    "scripts/benchmark/floor_tiles.py",
+    "tests/test_floor_tiles.py",
+    "pyproject.toml",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN"]
+
+[tool.pyright]
+include = [
+    "ordo",
+    "tests/test_reconstruction.py",
+    "tests/test_map.py",
+    "tests/test_depth.py",
+    "tests/test_change.py",
+    "tests/test_objects.py",
+    "scripts/change_selftest.py",
+    "scripts/benchmark/bonn_observations.py",
+    "tests/test_bonn_observations.py",
+    "tests/test_lamar.py",
+    "tests/test_walk_objects.py",
+    "tests/test_map_redaction.py",
+    "tests/test_walk_*.py",
+    "tests/test_sfm_outputs.py",
+    "scripts/benchmark/bonn_distances.py",
+    "tests/test_bonn_distances.py",
+    "dataset/scene.py",
+    "dataset/verify.py",
+    "dataset/test_scene.py",
+    "scripts/benchmark/bonn_drift.py",
+    "tests/test_bonn_drift.py",
+    "scripts/remerge_inventory.py",
+    "tests/test_remerge_inventory.py",
+    "scripts/benchmark/hardware_evidence.py",
+    "tests/test_hardware_evidence.py",
+    "scripts/benchmark/scale_priors.py",
+    "tests/test_scale_priors.py",
+    "scripts/benchmark/floor_tiles.py",
+    "tests/test_floor_tiles.py",
+]
+typeCheckingMode = "strict"
+pythonVersion = "3.13"
+
+# The `detect` group is the optional object-detection runtime for
+# `python -m ordo objects`. It is not a default group, so `uv sync` and CI
+# checks never download torch or detector weights.
+[tool.uv]
+default-groups = ["dev"]

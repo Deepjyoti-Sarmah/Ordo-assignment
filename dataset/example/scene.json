@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "title": "Synthetic loader fixture — not a reconstruction",
+  "up_axis": "y",
+  "units": "metres",
+  "path_m": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+  "objects": [],
+  "unavailable": ["No real capture, validated metric scale, mapped objects, evidence frames, or change results are included."]
+}

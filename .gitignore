@@ -5,3 +5,10 @@
 /.env
 /.env.*
 __pycache__/
+/.venv/
+/.ruff_cache/
+*.ply
+/.venv-phone/
+# Detector weights and other local caches.
+/.cache/
+/out/

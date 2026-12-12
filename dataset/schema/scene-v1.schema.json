@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordo.example/schema/scene-v1.schema.json",
+  "title": "Ordo local scene manifest v1. Frame IDs are mathematical integers in [0, 9007199254740991]; decimal/exponent spellings are allowed only when exactly integral. Implementations must decode decimal tokens without binary-float rounding.",
+  "type": "object",
+  "required": ["version", "title", "up_axis"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "title": {"type": "string"},
+    "up_axis": {"enum": ["y", "z"]},
+    "path_m": {"type": "array", "items": {"$ref": "#/$defs/vector3"}},
+    "path_sfm": {"type": "array", "items": {"$ref": "#/$defs/vector3"}},
+    "objects": {"type": "array", "items": {"$ref": "#/$defs/object"}},
+    "units": {"type": "string", "pattern": "\\S", "description": "Units for path and object geometry, including legacy inventory keys ending in _m. Defaults to m on legacy manifests without path_sfm."},
+    "capture": {"type": "object"},
+    "poses": {"type": "object"},
+    "intrinsics": {"type": "object"},
+    "checks": {"type": "object"},
+    "unavailable": {"type": "array", "items": {"type": "string"}},
+    "inventory": {"$ref": "#/$defs/inventory"}
+  },
+  "not": {"required": ["path_m", "path_sfm"]},
+  "if": {
+    "anyOf": [
+      {"required": ["path_sfm"]},
+      {"required": ["length_units"], "properties": {"length_units": {"const": "sfm"}}}
+    ]
+  },
+  "then": {
+    "required": ["units"],
+    "properties": {"units": {"const": "SfM units (scale unknown)"}}
+  },
+  "dependentSchemas": {
+    "path_m": {
+      "$comment": "A scale-unknown manifest may keep the legacy path_m key only as an inventory declaring length_units sfm; SfM walk scenes use path_sfm.",
+      "if": {"required": ["units"], "properties": {"units": {"const": "SfM units (scale unknown)"}}},
+      "then": {"required": ["length_units"], "properties": {"length_units": {"const": "sfm"}}}
+    }
+  },
+  "$defs": {
+    "vector3": {"type": "array", "prefixItems": [{"type":"number"},{"type":"number"},{"type":"number"}], "minItems": 3, "maxItems": 3},
+    "box4": {"type": "array", "prefixItems": [{"type":"number"},{"type":"number"},{"type":"number"},{"type":"number"}], "minItems": 4, "maxItems": 4, "description": "Pixel box (left, top, right, bottom), right/bottom exclusive."},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "evidence": {"type":"object", "required":["frame_id"], "properties":{"frame_id":{"type":"integer","minimum":0,"maximum":9007199254740991},"caption":{"type":"string"},"image":{"type":"string"},"timestamp_s":{"type":"number","description":"Odometry clock seconds of the paired depth/pose frame."},"video_pts_s":{"type":"number"},"bbox_px":{"$ref":"#/$defs/box4","description":"Box in the evidence image pixels."},"source_bbox_px":{"$ref":"#/$defs/box4","description":"Box in the recorded RGB raster."},"sha256":{"$ref":"#/$defs/sha256","description":"Digest of the evidence image bytes."},"review":{"enum":["pending_human_review","approved"]},"score":{"type":"number","minimum":0,"maximum":1},"position_m":{"$ref":"#/$defs/vector3"},"depth_points":{"type":"integer","minimum":1}}, "additionalProperties":true},
+    "aabb": {"type":"object", "required":["min_m","max_m"], "properties":{"min_m":{"$ref":"#/$defs/vector3"},"max_m":{"$ref":"#/$defs/vector3"}}, "additionalProperties":false},
+    "object": {"type":"object", "required":["id","label","position_m","evidence"], "properties":{"id":{"type":"string"},"label":{"type":"string"},"position_m":{"$ref":"#/$defs/vector3"},"evidence":{"type":"array","items":{"$ref":"#/$defs/evidence"}},"aabb_m":{"$ref":"#/$defs/aabb"},"views":{"type":"integer","minimum":1,"description":"Distinct frames supporting the instance."},"confidence":{"type":"number","minimum":0,"maximum":1},"support":{"enum":["supported","unsupported"]},"localization_spread_m":{"type":"number","minimum":0},"best_frame_id":{"type":"integer","minimum":0,"maximum":9007199254740991},"thumbnail":{"type":"string"},"thumbnail_sha256":{"$ref":"#/$defs/sha256"}}, "additionalProperties":true},
+    "inventory": {"type":"object", "required":["pairing","detector","thresholds","evidence_review"], "properties":{"pairing":{"type":"object","required":["rule","status"],"properties":{"rule":{"type":"string"},"status":{"enum":["assumed","verified_by_image_check","contradicted_by_image_check","unavailable","verified_by_construction"]},"evidence":{"type":"object"}}},"detector":{"type":"object","required":["name","version"],"properties":{"name":{"type":"string"},"version":{"type":"string"},"weights":{"type":"string"},"weights_sha256":{"$ref":"#/$defs/sha256"},"settings":{"type":"object"}}},"thresholds":{"type":"object"},"unsupported":{"type":"array"},"suspected_duplicates":{"type":"array"},"evidence_review":{"enum":["pending_human_review","approved"]}}, "additionalProperties":true}
+  },
+  "additionalProperties": true
+}
