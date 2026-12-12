@@ -1,13 +1,22 @@
 """Command line for local reconstruction and object inventory."""
 
 import argparse
+import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+from numpy.typing import NDArray
 
 from ordo.capture import CaptureError
+from ordo.mapping import MapOptions, map_capture
 from ordo.reconstruction import reconstruct
-from ordo.video import RgbFrame
+
+if TYPE_CHECKING:
+    from ordo.inventory import RgbSample
+from ordo.video import VideoError
 
 DEFAULT_WEIGHTS = Path(".cache/models/yolo11m-seg.pt")
 
@@ -21,6 +30,22 @@ def main() -> int:
     )
     command.add_argument("--capture", required=True, type=Path)
     command.add_argument("--output", required=True, type=Path)
+    mapper = commands.add_parser(
+        "map",
+        help="write a dense coloured cloud, ledger, trajectory, top-down PNG and report",
+    )
+    mapper.add_argument("--capture", required=True, type=Path)
+    mapper.add_argument("--output", required=True, type=Path)
+    defaults = MapOptions()
+    mapper.add_argument("--frame-stride", type=int, default=defaults.frame_stride)
+    mapper.add_argument("--voxel-size-m", type=float, default=defaults.voxel_size_m)
+    mapper.add_argument(
+        "--min-confidence", type=int, choices=(0, 1, 2), default=defaults.min_confidence
+    )
+    mapper.add_argument(
+        "--min-view-support", type=int, default=defaults.min_view_support
+    )
+    mapper.add_argument("--max-depth-m", type=float, default=defaults.max_depth_m)
     objects = commands.add_parser(
         "objects",
         help="detect, localize and deduplicate Object Instances with redacted evidence",
@@ -29,7 +54,7 @@ def main() -> int:
     objects.add_argument("--output", required=True, type=Path)
     objects.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
     objects.add_argument(
-        "--stride", type=int, default=5, help="every Nth decoded frame"
+        "--stride", type=int, default=5, help="detect on frame IDs divisible by N"
     )
     objects.add_argument("--min-score", type=float, default=0.4)
     objects.add_argument(
@@ -43,12 +68,6 @@ def main() -> int:
     objects.add_argument("--max-depth-m", type=float, default=5.0)
     objects.add_argument("--min-points", type=int, default=20)
     objects.add_argument("--image-size", type=int, default=960)
-    objects.add_argument(
-        "--depth-offset",
-        type=int,
-        default=0,
-        help="assumed pairing: decoded RGB frame n uses depth/pose frame n+OFFSET",
-    )
     objects.add_argument("--no-cloud", action="store_true")
     args = parser.parse_args()
     capture: object = args.capture
@@ -57,6 +76,21 @@ def main() -> int:
         parser.error("capture and output must be paths")
     if args.command == "objects":
         return _objects(args, capture=capture, output=output)
+    if args.command == "map":
+        try:
+            options = MapOptions(
+                frame_stride=int(args.frame_stride),
+                voxel_size_m=float(args.voxel_size_m),
+                min_confidence=int(args.min_confidence),
+                min_view_support=int(args.min_view_support),
+                max_depth_m=float(args.max_depth_m),
+            )
+            report = map_capture(capture, output=output, options=options)
+        except (CaptureError, VideoError, ValueError, OSError) as exc:
+            print(f"map: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({k: report[k] for k in ("frames", "runtime_s")}))
+        return 0
     try:
         reconstruct(capture, output=output)
     except (CaptureError, OSError) as exc:
@@ -66,9 +100,9 @@ def main() -> int:
 
 
 def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
-    # Imported here so `reconstruct` never pays for (or requires) the detector.
+    # Imported here so other commands never pay for (or require) the detector.
     from ordo.inventory import InventoryError, InventorySettings, build_inventory
-    from ordo.video import VideoError, probe_video, read_frames
+    from ordo.video import iter_rgb, probe_video
     from ordo.yolo import YoloDetector
 
     settings = InventorySettings(
@@ -79,25 +113,23 @@ def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
         min_views=int(args.min_views),
         max_depth_m=float(args.max_depth_m),
         min_points=int(args.min_points),
-        depth_offset=int(args.depth_offset),
         write_cloud=not bool(args.no_cloud),
     )
-    video = capture / "rgb.mp4"
     try:
         detector = YoloDetector(
             Path(args.weights),
             min_score=min(settings.min_score, settings.person_score),
             image_size=int(args.image_size),
         )
-        info = probe_video(video)
+        video = probe_video(capture / "rgb.mp4")
         result = build_inventory(
             capture,
             output=output,
-            frames=_with_progress(
-                read_frames(video, info=info, stride=settings.stride),
-                total=len(info.pts_s),
+            samples=_samples(
+                iter_rgb(video.path, width=video.width, height=video.height),
+                pts_s=video.sample_pts_s,
             ),
-            video_frame_count=len(info.pts_s),
+            sample_count=len(video.sample_pts_s),
             detector=detector,
             settings=settings,
         )
@@ -112,12 +144,19 @@ def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
     return 0
 
 
-def _with_progress(frames: Iterator[RgbFrame], *, total: int) -> Iterator[RgbFrame]:
-    for frame in frames:
-        print(
-            f"objects: frame {frame.decoded_index}/{total}", file=sys.stderr, flush=True
-        )
-        yield frame
+def _samples(
+    images: Iterator[NDArray[np.uint8]], *, pts_s: tuple[float, ...]
+) -> Iterator["RgbSample"]:
+    """Number raw video samples and report progress every 25 samples."""
+    from ordo.inventory import RgbSample
+
+    for ordinal, image in enumerate(images):
+        if ordinal % 25 == 0:
+            print(
+                f"objects: sample {ordinal}/{len(pts_s)}", file=sys.stderr, flush=True
+            )
+        pts = pts_s[ordinal] if ordinal < len(pts_s) else None
+        yield RgbSample(ordinal=ordinal, pts_s=pts, image=image)
 
 
 if __name__ == "__main__":

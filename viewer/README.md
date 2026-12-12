@@ -10,6 +10,8 @@ Manifest shape: `{ "version":1, "title":"...", "up_axis":"y", "path_m":[[0,0,0]]
 
 PLY parsing materializes vertices in browser memory; point rendering is deterministically decimated to at most 1,000,000 evenly sampled vertices. Large inputs may still exhaust memory during parsing. Inputs are validated and malformed files report a status error. No capture media is bundled.
 
+To load an `ordo map` output directory (its `cloud.ply` and derived `scene.json`) and save a local screenshot, start Vite as above and run `VIEWER_URL=http://127.0.0.1:5173 CHROMIUM_PATH=... node scripts/load-capture.mjs MAP_DIR .orchestration/viewer.png`. It fails on any page error. Keep the screenshot local.
+
 ### Safe handling of very large ASCII clouds
 
 Do not select a hundreds-of-MB ASCII PLY directly: browser `File.arrayBuffer()` materializes the entire source before display decimation. Instead create a separate reduced copy using the dependency-free streaming exporter:

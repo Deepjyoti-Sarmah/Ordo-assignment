@@ -6,7 +6,7 @@ Positions are native capture-world metres from ``ordo.projection``; the
 ARKit-derived world is gravity aligned with +Y up. No alignment, scale
 correction or pose refinement is applied.
 
-RGB/depth pairing is an explicit assumption owned by ``pair_depth_frame``.
+RGB/depth pairing is owned by ``ordo.pairing``; callers pass paired frames.
 """
 
 import math
@@ -27,25 +27,6 @@ type QuarterTurns = Literal[0, 1, 2, 3]
 """Counter-clockwise quarter turns, as ``numpy.rot90(image, k)``."""
 
 PERSON_LABEL = "person"
-
-
-def pairing_rule(offset: int) -> str:
-    return f"decoded RGB frame index n pairs with depth/odometry frame ID n{offset:+d}"
-
-
-def pair_depth_frame(decoded_index: int, *, offset: int = 0) -> FrameId:
-    """Return the depth/pose frame ID assumed to share an instant with an RGB frame.
-
-    ASSUMED, NOT VERIFIED: the n-th decoded video frame (zero based) pairs
-    with six-digit frame ID n + offset. A positive offset accounts for leading
-    packets the decoder drops (e.g. a negative-PTS preroll frame). Swap this
-    function when a verified pairing rule exists; every consumer goes through it.
-    """
-    if decoded_index < 0 or decoded_index + offset < 0:
-        raise ValueError(
-            f"no frame ID for decoded index {decoded_index} with offset {offset}"
-        )
-    return f"{decoded_index + offset:06d}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -14,7 +14,12 @@ from PIL import Image
 
 from dataset.scene import decode_json, load_scene
 from ordo.capture import CameraIntrinsics, CameraToWorld, DepthObservation
-from ordo.inventory import InventoryError, InventorySettings, build_inventory
+from ordo.inventory import (
+    InventoryError,
+    InventorySettings,
+    RgbSample,
+    build_inventory,
+)
 from ordo.objects import (
     BoxXYXY,
     Detection,
@@ -25,12 +30,10 @@ from ordo.objects import (
     associate_sightings,
     detect_in_source_frame,
     localize_detection,
-    pair_depth_frame,
     rotate_box,
     suppress_same_object_duplicates,
     upright_quarter_turns,
 )
-from ordo.video import RgbFrame
 
 # 180° about optical X: camera +Y (image down) is world -Y, so frames are upright.
 UPRIGHT = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
@@ -68,14 +71,6 @@ def sighting(
 
 
 class GeometryTests(TestCase):
-    def test_pairing_is_the_declared_index_rule(self) -> None:
-        self.assertEqual(pair_depth_frame(7), "000007")
-        with self.assertRaises(ValueError):
-            pair_depth_frame(-1)
-        self.assertEqual(pair_depth_frame(7, offset=1), "000008")
-        with self.assertRaises(ValueError):
-            pair_depth_frame(0, offset=-1)
-
     def test_contained_same_label_duplicate_is_suppressed_but_neighbours_kept(
         self,
     ) -> None:
@@ -254,8 +249,9 @@ class InventoryCommandTests(TestCase):
         self.root = Path(directory.name)
         self.capture = self.root / "capture"
         (self.capture / "depth").mkdir(parents=True)
-        # 1920x1440 calibration scales to fx=16, cx=16, cy=12 on a 32x24 raster.
-        (self.capture / "camera_matrix.csv").write_text("960,0,960\n0,960,720\n0,0,1\n")
+        # K is in the 64x48 video image domain (as `ordo map` assumes); it scales
+        # to fx=16, cx=16, cy=12 on the 32x24 depth raster.
+        (self.capture / "camera_matrix.csv").write_text("32,0,32\n0,32,24\n0,0,1\n")
         rows = ["timestamp, frame, x, y, z, qx, qy, qz, qw"]
         for i in range(11):
             rows.append(f"{100 + i / 15},{i:06d},1,1.5,0,1,0,0,0")
@@ -264,14 +260,15 @@ class InventoryCommandTests(TestCase):
             )
         (self.capture / "odometry.csv").write_text("\n".join(rows) + "\n")
 
-    def frames(self) -> list[RgbFrame]:
-        result: list[RgbFrame] = []
-        for index in (0, 5, 10):
+    def samples(self) -> list[RgbSample]:
+        # Every video sample k pairs with frame ID k; detection runs on 0, 5, 10.
+        result: list[RgbSample] = []
+        for index in range(11):
             image = np.full((48, 64, 3), 90, dtype=np.uint8)
             image[0:24, 40:64] = ((np.indices((24, 24)).sum(axis=0) % 2) * 255)[
                 ..., None
             ]
-            result.append(RgbFrame(decoded_index=index, pts_s=index / 15, image=image))
+            result.append(RgbSample(ordinal=index, pts_s=index / 15, image=image))
         return result
 
     def run_inventory(self, output: Path) -> None:
@@ -291,8 +288,8 @@ class InventoryCommandTests(TestCase):
         build_inventory(
             self.capture,
             output=output,
-            frames=self.frames(),
-            video_frame_count=11,
+            samples=self.samples(),
+            sample_count=11,
             detector=detector,
             settings=InventorySettings(stride=5, merge_distance_m=0.5),
         )

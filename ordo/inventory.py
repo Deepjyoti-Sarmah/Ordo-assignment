@@ -21,7 +21,7 @@ import os
 import platform
 import time
 import warnings
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,7 +30,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image, ImageFilter
 
-from ordo.capture import DepthObservation, FrameId, read_capture
+from ordo.capture import DepthObservation, FrameId, index_capture, read_observation
 from ordo.objects import (
     PERSON_LABEL,
     BoxXYXY,
@@ -42,18 +42,18 @@ from ordo.objects import (
     associate_sightings,
     detect_in_source_frame,
     localize_detection,
-    pair_depth_frame,
-    pairing_rule,
     rotate_box,
     suppress_same_object_duplicates,
     suspected_duplicates,
     upright_quarter_turns,
 )
+from ordo.pairing import OFFSETS, judge_pairing, sample_for_frame, score_offsets
+from ordo.pairing import RULE as PAIRING_RULE
 from ordo.projection import project_depth_to_world
-from ordo.video import RgbFrame
 
 EVIDENCE_LONG_SIDE_PX = 960
 REVIEW_PENDING = "pending_human_review"
+_PAIRING_CHECK_EVERY = 3  # frame IDs between pairing-check samples
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -67,7 +67,6 @@ class InventorySettings:
     min_views: int = 2
     max_depth_m: float = 5.0
     min_points: int = 20
-    depth_offset: int = 0
     write_cloud: bool = True
 
 
@@ -96,49 +95,90 @@ class InventoryError(ValueError):
     """Inputs cannot produce an inventory (bad output dir, no paired frames)."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RgbSample:
+    """One encoded video sample (edit list ignored): ordinal, PTS, (H, W, 3) uint8 RGB."""
+
+    ordinal: int
+    pts_s: float | None
+    image: NDArray[np.uint8]
+
+
 def build_inventory(
     capture: Path,
     *,
     output: Path,
-    frames: Iterable[RgbFrame],
-    video_frame_count: int,
+    samples: Iterable[RgbSample],
+    sample_count: int,
     detector: Detector,
     settings: InventorySettings,
 ) -> InventoryResult:
     """Detect, localize, associate and write the inventory; see module docstring.
 
-    ``frames`` must already be sampled at ``settings.stride`` and carry source
-    rasters. Frames whose assumed depth pair is missing are counted, not
-    silently dropped. Fails before writing anything if ``output`` is nonempty.
+    ``samples`` must be every encoded video sample in presentation order
+    (ordinals 0, 1, ...; see ``ordo.video.iter_rgb``) at source resolution;
+    ``sample_count`` is their total. Pairing follows ``ordo.pairing`` (sample
+    k pairs with frame ID k) and is checked on the same stream. Detection
+    runs on frames whose ID is a multiple of ``settings.stride`` and that
+    have pose, depth and an RGB sample. Fails before writing anything if
+    ``output`` is nonempty.
     """
     started = time.perf_counter()
     if output.exists() and any(output.iterdir()):
         raise InventoryError(
             f"{output}: output directory is not empty; refusing to overwrite"
         )
-    observations = {o.frame_id: o for o in read_capture(capture)}
+    index = index_capture(capture)
+    usable = {f for f in index.frame_ids if f in index.poses and f in index.depth_paths}
+    by_ordinal = {
+        k: f
+        for f in index.frame_ids
+        if (k := sample_for_frame(f, sample_count=sample_count)) is not None
+    }
+    detect_ids = {f for f in usable if int(f) % settings.stride == 0}
+    without_rgb = sorted(f for f in detect_ids if f not in by_ordinal.values())
+    if not usable:
+        raise InventoryError(f"{capture}: no frame has both pose and depth")
+    depth_shape = read_observation(index, min(usable)).depth_m.shape
     loaded = time.perf_counter()
 
     records: dict[FrameId, _FrameRecord] = {}
     sightings: list[Sighting] = []
     rejected_no_depth: Counter[str] = Counter()
     detections_kept: Counter[str] = Counter()
-    unpaired: list[int] = []
     cloud_points: list[NDArray[np.float32]] = []
     cloud_colours: list[NDArray[np.uint8]] = []
-    correlation: dict[int, list[float]] = {}
+    window: deque[NDArray[np.uint8]] = deque(maxlen=len(OFFSETS))
+    pairing_scores: list[tuple[float, ...]] = []
     rgb_size: tuple[int, int] | None = None
     detect_seconds = 0.0
     suppressed = 0
-    for frame in frames:
-        frame_id = pair_depth_frame(frame.decoded_index, offset=settings.depth_offset)
-        observation = observations.get(frame_id)
-        if observation is None:
-            unpaired.append(frame.decoded_index)
-            continue
-        height, width = frame.image.shape[:2]
+    seen_samples = 0
+    for sample in samples:
+        if sample.ordinal != seen_samples:
+            raise InventoryError(
+                f"RGB sample {sample.ordinal} out of order; expected {seen_samples}"
+            )
+        seen_samples += 1
+        height, width = sample.image.shape[:2]
         rgb_size = (width, height)
-        _pairing_correlation(frame, observations, correlation)
+        # Pairing check on the same stream: depth k against samples k-3..k+3.
+        window.append(_area_resize(sample.image, (depth_shape[0], depth_shape[1])))
+        centre_id = by_ordinal.get(sample.ordinal + OFFSETS[0])
+        if (
+            len(window) == len(OFFSETS)
+            and centre_id in usable
+            and int(centre_id) % _PAIRING_CHECK_EVERY == 0
+        ):
+            depth = read_observation(index, centre_id, image_size=rgb_size).depth_m
+            scores = score_offsets(depth, list(window))
+            if scores is not None:
+                pairing_scores.append(scores)
+        frame_id = by_ordinal.get(sample.ordinal)
+        if frame_id is None or frame_id not in detect_ids:
+            continue
+        observation = read_observation(index, frame_id, image_size=rgb_size)
+        frame = sample
         turns = upright_quarter_turns(observation.camera_to_world)
         tick = time.perf_counter()
         detections = detect_in_source_frame(detector, frame.image, turns)
@@ -151,9 +191,9 @@ def build_inventory(
         jpeg, scale = _redacted_evidence(frame.image, people, turns)
         records[frame_id] = _FrameRecord(
             frame_id=frame_id,
-            decoded_index=frame.decoded_index,
+            decoded_index=frame.ordinal,
             pts_s=frame.pts_s,
-            timestamp_s=observation.timestamp_s,
+            timestamp_s=index.poses[frame_id].timestamp_s,
             quarter_turns=turns,
             jpeg=jpeg,
             scale=scale,
@@ -193,9 +233,7 @@ def build_inventory(
             cloud_points.append(points)
             cloud_colours.append(colours)
     if not records or rgb_size is None:
-        raise InventoryError(
-            f"{capture}: no sampled RGB frame had a paired depth frame"
-        )
+        raise InventoryError(f"{capture}: no sampled frame had pose, depth and RGB")
     detected = time.perf_counter()
 
     instances = associate_sightings(
@@ -206,13 +244,10 @@ def build_inventory(
     ids = _instance_ids(supported)
     duplicates = suspected_duplicates(supported, within_m=2 * settings.merge_distance_m)
 
-    mean_correlation = {k: float(np.mean(v)) for k, v in sorted(correlation.items())}
-    best_offset = max(mean_correlation, key=lambda k: mean_correlation[k], default=None)
-    if best_offset is not None and best_offset != settings.depth_offset:
+    pairing = judge_pairing(pairing_scores)
+    if pairing.status != "verified_by_image_check":
         warnings.warn(
-            f"RGB/depth edge correlation peaks at depth offset {best_offset:+d}, "
-            f"not the configured {settings.depth_offset:+d}; check --depth-offset",
-            stacklevel=2,
+            f"RGB/depth pairing {pairing.status}: {pairing.reason}", stacklevel=2
         )
     output.mkdir(parents=True, exist_ok=True)
     (output / "frames").mkdir()
@@ -240,32 +275,31 @@ def build_inventory(
         "capture": {
             "name": capture.name,
             "rgb_size_px": list(rgb_size),
-            "depth_frame_count": len(observations),
-            "video_frame_count": video_frame_count,
+            "export_format": index.export_format,
+            "depth_frame_count": len(index.depth_paths),
+            "pose_frame_count": len(index.poses),
+            "video_sample_count": sample_count,
             "coordinate_frame": "native capture world (ARKit, gravity-aligned +Y up), metres",
         },
         "path_m": [
-            list(observations[f].camera_to_world.translation_m) for f in sorted(records)
+            list(index.poses[f].camera_to_world.translation_m) for f in sorted(records)
         ],
         "objects": objects,
         "inventory": {
             "pairing": {
-                "rule": pairing_rule(settings.depth_offset),
-                "depth_offset": settings.depth_offset,
-                "status": "assumed",
-                "evidence": {
-                    "video_frame_count": video_frame_count,
-                    "depth_frame_count": len(observations),
-                    "unpaired_sampled_decoded_indices": unpaired,
-                    "edge_correlation_by_depth_offset": {
-                        f"{k:+d}": round(v, 4) for k, v in mean_correlation.items()
-                    },
-                    "best_edge_correlation_offset": best_offset,
-                    "note": "Mean Pearson correlation of RGB and depth gradient "
-                    "magnitude for depth ID = decoded index + offset. A peak at the "
-                    "configured offset is consistent with, but does not prove, "
-                    "the assumed pairing.",
+                "rule": PAIRING_RULE,
+                "status": pairing.status,
+                "reason": pairing.reason,
+                "checked_frames": pairing.checked_frames,
+                "mean_edge_correlation_by_offset": {
+                    f"{k:+d}": round(v, 4)
+                    for k, v in pairing.mean_edge_correlation_by_offset.items()
                 },
+                "wins_by_offset": {
+                    f"{k:+d}": v for k, v in pairing.wins_by_offset.items()
+                },
+                "sampled_frames_without_rgb": [int(f) for f in without_rgb],
+                "source": "ordo.pairing (rule and image check shared with `ordo map`)",
             },
             "detector": {
                 "name": detector_info.name,
@@ -308,7 +342,7 @@ def build_inventory(
             "evidence_review": REVIEW_PENDING,
         },
         "unavailable": [
-            "RGB/depth pairing is assumed, not verified.",
+            f"RGB/depth pairing status: {pairing.status} (temporal edge check only).",
             "Evidence images are not human-reviewed.",
             "No independent ground-truth inventory; counts are detector-derived.",
         ],
@@ -322,9 +356,9 @@ def build_inventory(
     report = {
         "capture": capture.name,
         "frames": {
-            "video_decoded": video_frame_count,
-            "sampled_with_depth": len(records),
-            "sampled_without_depth": len(unpaired),
+            "video_samples": sample_count,
+            "sampled_with_pose_depth_rgb": len(records),
+            "sampled_without_rgb": len(without_rgb),
             "stride": settings.stride,
             "with_people_blurred": sum(1 for r in records.values() if r.person_count),
         },
@@ -332,10 +366,7 @@ def build_inventory(
         "detections_without_depth_support": dict(sorted(rejected_no_depth.items())),
         "same_frame_duplicates_suppressed": suppressed,
         "sightings_localized": len(sightings),
-        "pairing": {
-            "depth_offset": settings.depth_offset,
-            "best_edge_correlation_offset": best_offset,
-        },
+        "pairing": {"status": pairing.status, "reason": pairing.reason},
         "instances": {
             "supported": len(supported),
             "unsupported_single_view": len(unsupported),
@@ -494,29 +525,10 @@ def _write_bytes(path: Path, data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _pairing_correlation(
-    frame: RgbFrame,
-    observations: Mapping[FrameId, DepthObservation],
-    correlation: dict[int, list[float]],
-) -> None:
-    """Accumulate RGB-vs-depth edge correlation for depth ID = decoded index + k, k in -2..2."""
-    gray = frame.image.astype(np.float64).mean(axis=2)
-    for offset in range(-2, 3):
-        index = frame.decoded_index + offset
-        if index < 0:
-            continue
-        observation = observations.get(pair_depth_frame(index, offset=0))
-        if observation is None:
-            continue
-        depth = observation.depth_m
-        h, w = depth.shape
-        small = _block_mean(gray, (h, w))
-        a = _gradient(small)
-        b = _gradient(depth)
-        if a.std() > 0 and b.std() > 0:
-            correlation.setdefault(offset, []).append(
-                float(np.corrcoef(a.ravel(), b.ravel())[0, 1])
-            )
+def _area_resize(image: NDArray[np.uint8], shape: tuple[int, int]) -> NDArray[np.uint8]:
+    """Box-average an (H, W, 3) image to ``shape`` (rows, cols) for the pairing check."""
+    channels = [_block_mean(image[..., c].astype(np.float64), shape) for c in range(3)]
+    return np.clip(np.rint(np.stack(channels, axis=-1)), 0, 255).astype(np.uint8)
 
 
 def _block_mean(
@@ -529,11 +541,6 @@ def _block_mean(
         np.add.reduceat(image, rows[:-1], axis=0), cols[:-1], axis=1
     )
     return summed / np.outer(np.diff(rows), np.diff(cols))
-
-
-def _gradient(image: NDArray[np.float64]) -> NDArray[np.float64]:
-    gy, gx = np.gradient(image)
-    return np.hypot(gx, gy)
 
 
 def _context_points(
@@ -575,7 +582,7 @@ def _write_cloud(
     vertex["r"], vertex["g"], vertex["b"] = rgb[:, 0], rgb[:, 1], rgb[:, 2]
     header = (
         "ply\nformat binary_little_endian 1.0\n"
-        "comment native capture world metres; colour from assumed RGB/depth pairing\n"
+        "comment native capture world metres; colour from the ordo.pairing RGB/depth pairing\n"
         f"element vertex {len(xyz)}\nproperty float x\nproperty float y\nproperty float z\n"
         "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
     )
