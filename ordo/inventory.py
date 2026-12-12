@@ -52,6 +52,12 @@ from ordo.objects import (
 from ordo.pairing import OFFSETS, judge_pairing, sample_for_frame, score_offsets
 from ordo.pairing import RULE as PAIRING_RULE
 from ordo.projection import project_depth_to_world
+from ordo.walk_source import (
+    VisiblePoints,
+    Walk,
+    localize_from_points,
+    visible_points,
+)
 
 EVIDENCE_LONG_SIDE_PX = 960
 REVIEW_PENDING = "pending_human_review"
@@ -254,6 +260,120 @@ def build_inventory(
         merge_distance=settings.merge_distance_m,
         max_depth=settings.max_depth_m,
         name=capture.name,
+    )
+
+
+def build_walk_inventory(
+    walk: Walk,
+    *,
+    output: Path,
+    detector: Detector,
+    settings: InventorySettings,
+    merge_fraction: float = 0.12,
+    progress: Callable[[int, int], None] | None = None,
+) -> InventoryResult:
+    """Inventory one `ordo sfm` walk: poses and fisheye cameras from its ledger,
+    depth from its cloud (see ``ordo.walk_source``).
+
+    Detection runs on every ``settings.stride``-th registered frame of the
+    walk's view. Lengths are in the walk's units: with metric scale the
+    merge distance is ``settings.merge_distance_m``; without it the merge
+    distance is ``merge_fraction`` times the median sighting depth, a
+    scale-free rule, and ``max_depth_m`` is not applied. Fails before
+    writing anything if ``output`` is nonempty.
+    """
+    started = time.perf_counter()
+    if output.exists() and any(output.iterdir()):
+        raise InventoryError(
+            f"{output}: output directory is not empty; refusing to overwrite"
+        )
+    frames = walk.frames[:: settings.stride]
+    if not frames:
+        raise InventoryError(f"{walk.name}: no registered frames for view {walk.view}")
+    loaded = time.perf_counter()
+    collector = _Collector(detector=detector, settings=settings)
+    for done, frame in enumerate(frames):
+        if progress is not None:
+            progress(done, len(frames))
+        with Image.open(frame.image) as picture:
+            image = np.asarray(picture.convert("RGB"), dtype=np.uint8)
+        camera = frame.camera
+        if image.shape[:2] != (camera.height, camera.width):
+            raise InventoryError(
+                f"{frame.image}: raster {image.shape[1]}x{image.shape[0]} does not "
+                f"match camera {camera.width}x{camera.height}"
+            )
+        points = visible_points(frame, walk.cloud_xyz)
+
+        def localize(
+            detection: Detection, points: VisiblePoints = points
+        ) -> Localization | None:
+            return localize_from_points(
+                detection, points, min_points=settings.min_points
+            )
+
+        frame_id = f"{frame.frame_id:06d}"
+        collector.process(
+            image,
+            frame_id=frame_id,
+            decoded_index=frame.frame_id,
+            pts_s=frame.timestamp_s,
+            timestamp_s=frame.timestamp_s,
+            quarter_turns=upright_quarter_turns(frame.pose(), world_up=walk.world_up),
+            localize=localize,
+        )
+    depths = [s.localization.median_depth_m for s in collector.sightings]
+    if walk.metric:
+        merge_distance = settings.merge_distance_m
+        rule = "merge_distance_m (metric walk)"
+    else:
+        merge_distance = merge_fraction * float(np.median(depths)) if depths else 1.0
+        rule = f"{merge_fraction} x median sighting depth (scale unknown)"
+    units = "metres" if walk.metric else "SfM units (scale unknown)"
+    up_axis = "z" if walk.world_up == (0.0, 0.0, 1.0) else "y"
+    return collector.write(
+        output,
+        started=started,
+        loaded=loaded,
+        manifest={
+            "version": 1,
+            "title": f"Object inventory: walk {walk.name} ({walk.view}), units {units}",
+            "up_axis": up_axis,
+            "units": units,
+            "length_units": "m" if walk.metric else "sfm",
+            "capture": {
+                "name": walk.name,
+                "view": walk.view,
+                "registered_frames": len(walk.frames),
+                "unregistered_frames": walk.unregistered,
+                "cloud_points": len(walk.cloud_xyz),
+                "camera_model": walk.frames[0].camera.model,
+                "coordinate_frame": walk.world,
+            },
+            "path_m": [
+                [float(v) for v in f.camera_to_world[:3, 3]]
+                for f in frames
+                if f"{f.frame_id:06d}" in collector.records
+            ],
+        },
+        pairing={
+            "rule": "RGB image and pose come from the same SfM-registered image",
+            "status": "verified_by_construction",
+            "reason": "poses were estimated from these exact images",
+        },
+        caveats=[
+            "Positions use the key position_m but are in "
+            + ("metres." if walk.metric else "SfM units: scale is unknown."),
+            "Depth comes from SfM/stereo cloud points, not per-pixel depth.",
+            f"Merge distance rule: {rule} = {merge_distance:.4g}.",
+        ],
+        report_frames={
+            "registered": len(walk.frames),
+            "unregistered": walk.unregistered,
+        },
+        merge_distance=merge_distance,
+        max_depth=None,
+        name=walk.name,
     )
 
 
