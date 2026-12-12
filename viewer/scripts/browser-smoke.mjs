@@ -94,8 +94,8 @@ try {
   await page.evaluate(() => { Object.defineProperty(File.prototype,'text',{configurable:true,writable:true,value:window.__nativeFileText}); });
   // Verify z-up top-down camera is aligned to Z rather than Y.
   await expectStatus(page,/z-up.json|Synthetic browser test/);
-  await page.locator('#manifest').setInputFiles({name:'z-up.json',mimeType:'application/json',buffer:Buffer.from(manifest(undefined,'z'))});
-  await page.waitForFunction(() => document.querySelector('#status').innerText.includes('z-up.json') || document.querySelector('#status').innerText.includes('Synthetic browser test'));
+  await page.locator('#manifest').evaluate(input => { const file=new File([JSON.stringify({version:1,title:'Z-up synthetic test',up_axis:'z',objects:[{id:'obj',label:'Accessible object',position_m:[0,0,0],evidence:[]}]})],'z-up.json',{type:'application/json'}); Object.defineProperty(input,'files',{configurable:true,value:[file]}); input.dispatchEvent(new Event('change',{bubbles:true})); });
+  await expectStatus(page,/Z-up synthetic test/);
   await page.getByRole('button',{name:'Accessible object'}).focus(); await page.keyboard.press('Enter');
   await page.getByRole('button',{name:'Top-down'}).click();
   await page.waitForTimeout(100);
