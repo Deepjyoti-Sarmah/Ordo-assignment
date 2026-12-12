@@ -227,6 +227,13 @@ def map_incremental(
     # pinhole-oriented default bound.
     options.max_extra_param = 5.0
     options.mapper.max_extra_param = 5.0
+    # CPU budget: with the default 10% growth trigger, global BA ran ~20 more
+    # times on this footage at minutes each. Every 40% growth with capped
+    # iterations keeps it bounded; local BA still refines every registration
+    # and the final global BA runs to convergence.
+    options.ba_global_frames_ratio = 1.4
+    options.ba_global_points_ratio = 1.4
+    options.ba_global_max_num_iterations = 30
     models = pycolmap.incremental_mapping(  # pyright: ignore[reportUnknownMemberType]
         database, image_root, output, options
     )
