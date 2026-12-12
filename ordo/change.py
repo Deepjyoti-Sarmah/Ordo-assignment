@@ -1,0 +1,595 @@
+"""Align walk 2 to walk 1 and report object- and geometry-level changes.
+
+All reported positions are metres in walk 1's native world frame unless a
+field says ``native``. Thresholds are frozen in ``THRESHOLDS`` before any
+input is read and are copied verbatim into the report.
+"""
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.ndimage import label
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial import cKDTree
+
+from ordo.registration import (
+    Registration,
+    apply,
+    estimate_up,
+    register_clouds,
+    voxel_downsample,
+)
+from ordo.visibility import VisibilityModel
+from ordo.walk_outputs import (
+    ADAPTER_ASSUMPTIONS,
+    CameraFrame,
+    ObjectInstance,
+    read_inventory,
+    read_walk_map,
+)
+
+type ObjectStatus = Literal[
+    "unchanged", "moved", "added", "missing", "not_observed", "inconclusive"
+]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChangeThresholds:
+    """Decision constants, fixed before any walk is read.
+
+    These are engineering defaults chosen from expected phone-depth noise and
+    object-centroid repeatability; they are not calibrated on real revisits.
+    """
+
+    # Registration gate: below this, no object is called moved/added/missing.
+    min_fitness: float = 0.30
+    max_held_out_rms_cm: float = 5.0
+    # Moved iff displacement > max(move_k * uncertainty, min_move_cm).
+    move_k: float = 3.0
+    # Floor for object-centroid repeatability between independent detections.
+    min_move_cm: float = 15.0
+    # Same-class instances farther apart than this are not matched.
+    match_radius_m: float = 2.0
+    # Visibility: a location counts as seen through (free) if at least this
+    # many sampled frames of the other walk saw a surface behind it.
+    min_free_frames: int = 3
+    max_view_range_m: float = 5.0
+    surface_tolerance_m: float = 0.10
+    # Geometry diff.
+    voxel_m: float = 0.10
+    min_cluster_voxels: int = 8
+
+
+THRESHOLDS = ChangeThresholds()
+
+
+class ChangeInputError(ValueError):
+    """Walk outputs could not be registered or compared."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ObjectChange:
+    """One object-level decision with evidence from both walks."""
+
+    status: ObjectStatus
+    class_name: str
+    reason: str
+    walk1: dict[str, object] | None
+    walk2: dict[str, object] | None
+    displacement_cm: float | None
+    threshold_cm: float | None
+    uncertainty_cm: float
+    observed_by_other_walk_frame_ids: tuple[str, ...]
+
+
+def detect_changes(
+    *,
+    walk1: Path,
+    objects1: Path,
+    walk2: Path,
+    objects2: Path,
+    output: Path,
+) -> dict[str, object]:
+    """Write ``change_report.json`` and ``change_report.md``; return the report.
+
+    Raises WalkOutputError for unreadable inputs, ChangeInputError when the
+    clouds cannot be registered at all, and OSError for output failures. A
+    registration that fails its gate is reported, not raised: every object
+    decision then becomes ``inconclusive``.
+    """
+    t = THRESHOLDS
+    map1, map2 = read_walk_map(walk1), read_walk_map(walk2)
+    inventory1, inventory2 = read_inventory(objects1), read_inventory(objects2)
+    try:
+        up1 = estimate_up(map1.points_m, _camera_positions(map1.frames))
+        up2 = estimate_up(map2.points_m, _camera_positions(map2.frames))
+        registration = register_clouds(
+            map2.points_m, map1.points_m, source_up=up2, target_up=up1
+        )
+    except ValueError as exc:
+        raise ChangeInputError(f"{walk2} -> {walk1}: {exc}") from exc
+    held_out_rms = max((f.rms_cm for f in registration.folds), default=math.inf)
+    registration_ok = (
+        registration.fitness >= t.min_fitness and held_out_rms <= t.max_held_out_rms_cm
+    )
+    transform = registration.source_to_target
+    inverse = np.linalg.inv(transform)
+    cloud2_in_1 = apply(transform, map2.points_m)
+    vis1 = VisibilityModel(map1.frames, map1.points_m, max_range_m=t.max_view_range_m)
+    vis2 = VisibilityModel(map2.frames, map2.points_m, max_range_m=t.max_view_range_m)
+
+    changes = _object_changes(
+        inventory1,
+        inventory2,
+        transform=transform,
+        inverse=inverse,
+        vis1=vis1,
+        vis2=vis2,
+        registration=registration,
+        registration_ok=registration_ok,
+        objects1=objects1,
+        objects2=objects2,
+    )
+    clusters = _geometry_changes(
+        map1.points_m,
+        cloud2_in_1,
+        inverse=inverse,
+        vis1=vis1,
+        vis2=vis2,
+    )
+    summary: dict[str, int] = {}
+    for change in changes:
+        summary[change.status] = summary.get(change.status, 0) + 1
+    report: dict[str, object] = {
+        "schema": "ordo.change_report.v1",
+        "frames": "positions are metres in walk 1 native world unless 'native'",
+        "inputs": {
+            "walk1_map": str(walk1),
+            "walk1_objects": str(objects1),
+            "walk2_map": str(walk2),
+            "walk2_objects": str(objects2),
+            "walk1_points": len(map1.points_m),
+            "walk2_points": len(map2.points_m),
+            "walk1_frames": len(map1.frames),
+            "walk2_frames": len(map2.frames),
+            "walk1_instances": len(inventory1),
+            "walk2_instances": len(inventory2),
+            "default_intrinsics_used": {
+                "walk1": map1.used_default_intrinsics,
+                "walk2": map2.used_default_intrinsics,
+            },
+        },
+        "adapter_assumptions": list(ADAPTER_ASSUMPTIONS),
+        "thresholds": asdict(t),
+        "registration": _registration_record(registration, passed=registration_ok)
+        | {
+            "estimated_up": {
+                "walk1": up1.round(4).tolist(),
+                "walk2": up2.round(4).tolist(),
+                "method": "dominant surface-normal axis with least camera-path "
+                "variance, signed floor-to-camera; fitted per walk, not assumed",
+            }
+        },
+        "summary": summary,
+        "objects": [asdict(change) for change in changes],
+        "geometry_changes": {
+            "voxel_m": t.voxel_m,
+            "method": (
+                "Voxels occupied in one aligned walk with no point of the other "
+                "walk within 1.5 voxels, kept only where the other walk saw "
+                "through that voxel in >= min_free_frames frames (mutually "
+                "observed space), grouped by 26-connectivity."
+            ),
+            "clusters": clusters,
+        },
+    }
+    _write_report(output, report)
+    return report
+
+
+def _camera_positions(frames: tuple[CameraFrame, ...]) -> NDArray[np.float64]:
+    return np.array([frame.camera_to_world[:3, 3] for frame in frames])
+
+
+def _registration_record(
+    registration: Registration, *, passed: bool
+) -> dict[str, object]:
+    matrix = registration.source_to_target
+    return {
+        "status": "pass" if passed else "fail",
+        "direction": "p_walk1 = R @ p_walk2 + t",
+        "method": (
+            "level both clouds by their estimated up vectors, top-down yaw search about up (2 deg, refined 0.5 deg) with FFT "
+            "translation correlation and vertical histogram offset, then "
+            "point-to-plane ICP on 5 cm voxels (gates 40/20/10/5 cm)"
+        ),
+        "transform_walk2_to_walk1": matrix.round(6).tolist(),
+        "yaw_deg": round(registration.yaw_deg, 3),
+        "translation_m": matrix[:3, 3].round(4).tolist(),
+        "fitness": round(registration.fitness, 4),
+        "inlier_rmse_cm": round(registration.inlier_rmse_cm, 2),
+        "point_to_plane_rmse_cm": round(registration.point_to_plane_rmse_cm, 2),
+        "coarse": {
+            "yaw_deg": round(registration.coarse_yaw_deg, 2),
+            "score": round(registration.coarse_score, 2),
+        },
+        "held_out": {
+            "method": (
+                "2-fold spatial checkerboard (1 m XZ tiles): refit on one "
+                "parity of both clouds from the coarse estimate, score "
+                "point-to-plane residuals on the other parity"
+            ),
+            "folds": [asdict(fold) for fold in registration.folds],
+        },
+        "uncertainty_cm": round(registration.uncertainty_cm, 2),
+        "uncertainty_definition": (
+            "max held-out RMS + max fold-vs-full transform disagreement over "
+            "the overlap bounding box; conservative, not calibrated"
+        ),
+    }
+
+
+def _object_changes(
+    inventory1: tuple[ObjectInstance, ...],
+    inventory2: tuple[ObjectInstance, ...],
+    *,
+    transform: NDArray[np.float64],
+    inverse: NDArray[np.float64],
+    vis1: VisibilityModel,
+    vis2: VisibilityModel,
+    registration: Registration,
+    registration_ok: bool,
+    objects1: Path,
+    objects2: Path,
+) -> list[ObjectChange]:
+    t = THRESHOLDS
+    uncertainty = registration.uncertainty_cm
+    threshold = max(t.move_k * uncertainty, t.min_move_cm)
+    centroids1 = np.array([i.centroid_m for i in inventory1]).reshape(-1, 3)
+    native2 = np.array([i.centroid_m for i in inventory2]).reshape(-1, 3)
+    centroids2 = apply(transform, native2)
+    pairs = _match(inventory1, inventory2, centroids1, centroids2)
+    changes: list[ObjectChange] = []
+    for i, j in pairs:
+        displacement = float(np.linalg.norm(centroids2[j] - centroids1[i])) * 100
+        if not registration_ok:
+            status: ObjectStatus = "inconclusive"
+            reason = "registration failed its gate; displacement not interpretable"
+        elif displacement > threshold:
+            status, reason = "moved", "matched by class; displacement exceeds threshold"
+        else:
+            status, reason = (
+                "unchanged",
+                "matched by class; displacement within threshold",
+            )
+        changes.append(
+            ObjectChange(
+                status=status,
+                class_name=inventory1[i].class_name,
+                reason=reason,
+                walk1=_instance_record(inventory1[i], centroids1[i], objects1),
+                walk2=_instance_record(
+                    inventory2[j], centroids2[j], objects2, native=native2[j]
+                ),
+                displacement_cm=round(displacement, 2),
+                threshold_cm=round(threshold, 2),
+                uncertainty_cm=round(uncertainty, 2),
+                observed_by_other_walk_frame_ids=(),
+            )
+        )
+    matched1 = {i for i, _ in pairs}
+    matched2 = {j for _, j in pairs}
+    lonely1 = [i for i in range(len(inventory1)) if i not in matched1]
+    lonely2 = [j for j in range(len(inventory2)) if j not in matched2]
+    if lonely1:
+        # Where did walk 2 look? Query walk-1 locations in walk-2's frame.
+        query = apply(inverse, centroids1[lonely1])
+        band = np.array(
+            [t.surface_tolerance_m + inventory1[i].half_extent_m for i in lonely1]
+        )
+        seen = vis2.query(query, tolerance_m=band)
+        for k, i in enumerate(lonely1):
+            status, reason = _absence(
+                seen.free[k], seen.occupied[k], "missing", "walk 2", registration_ok
+            )
+            changes.append(
+                ObjectChange(
+                    status=status,
+                    class_name=inventory1[i].class_name,
+                    reason=reason,
+                    walk1=_instance_record(inventory1[i], centroids1[i], objects1),
+                    walk2=None,
+                    displacement_cm=None,
+                    threshold_cm=None,
+                    uncertainty_cm=round(uncertainty, 2),
+                    observed_by_other_walk_frame_ids=seen.free[k] or seen.occupied[k],
+                )
+            )
+    if lonely2:
+        band = np.array(
+            [t.surface_tolerance_m + inventory2[j].half_extent_m for j in lonely2]
+        )
+        seen = vis1.query(centroids2[lonely2], tolerance_m=band)
+        for k, j in enumerate(lonely2):
+            status, reason = _absence(
+                seen.free[k], seen.occupied[k], "added", "walk 1", registration_ok
+            )
+            changes.append(
+                ObjectChange(
+                    status=status,
+                    class_name=inventory2[j].class_name,
+                    reason=reason,
+                    walk1=None,
+                    walk2=_instance_record(
+                        inventory2[j], centroids2[j], objects2, native=native2[j]
+                    ),
+                    displacement_cm=None,
+                    threshold_cm=None,
+                    uncertainty_cm=round(uncertainty, 2),
+                    observed_by_other_walk_frame_ids=seen.free[k] or seen.occupied[k],
+                )
+            )
+    return changes
+
+
+def _absence(
+    free: tuple[str, ...],
+    occupied: tuple[str, ...],
+    verdict: Literal["missing", "added"],
+    other: str,
+    registration_ok: bool,
+) -> tuple[ObjectStatus, str]:
+    """Unseen is not absent: require the other walk to have seen through the spot."""
+    if not registration_ok:
+        return "inconclusive", "registration failed its gate"
+    if len(free) >= THRESHOLDS.min_free_frames and len(free) > len(occupied):
+        return (
+            verdict,
+            f"no same-class match; {other} saw through this location in {len(free)} frames",
+        )
+    if len(occupied) >= THRESHOLDS.min_free_frames:
+        return "inconclusive", (
+            f"no same-class match, but {other} saw a surface here in {len(occupied)} "
+            "frames: likely a detection miss or class change"
+        )
+    return (
+        "not_observed",
+        f"{other} did not observe this location ({len(free)} see-through frames)",
+    )
+
+
+def _match(
+    inventory1: tuple[ObjectInstance, ...],
+    inventory2: tuple[ObjectInstance, ...],
+    centroids1: NDArray[np.float64],
+    centroids2: NDArray[np.float64],
+) -> list[tuple[int, int]]:
+    """Minimum-total-distance one-to-one matching within each class, gated."""
+    pairs: list[tuple[int, int]] = []
+    classes = {i.class_name for i in inventory1} & {i.class_name for i in inventory2}
+    for name in sorted(classes):
+        rows = [i for i, item in enumerate(inventory1) if item.class_name == name]
+        cols = [j for j, item in enumerate(inventory2) if item.class_name == name]
+        cost = np.linalg.norm(
+            centroids1[rows][:, None] - centroids2[cols][None], axis=2
+        )
+        gated = np.where(cost <= THRESHOLDS.match_radius_m, cost, 1e6)
+        for r, c in zip(*linear_sum_assignment(gated), strict=True):
+            if gated[r, c] < 1e6:
+                pairs.append((rows[int(r)], cols[int(c)]))
+    return pairs
+
+
+def _instance_record(
+    instance: ObjectInstance,
+    centroid_walk1: NDArray[np.float64],
+    objects_dir: Path,
+    *,
+    native: NDArray[np.float64] | None = None,
+) -> dict[str, object]:
+    record: dict[str, object] = {
+        "instance_id": instance.instance_id,
+        "centroid_m": np.round(centroid_walk1, 4).tolist(),
+        "frame_ids": list(instance.frame_ids),
+        "evidence_frames": [
+            str(objects_dir / path) for path in instance.evidence_paths
+        ],
+    }
+    if native is not None:
+        record["centroid_native_m"] = np.round(native, 4).tolist()
+    return record
+
+
+def _geometry_changes(
+    cloud1: NDArray[np.float64],
+    cloud2_in_1: NDArray[np.float64],
+    *,
+    inverse: NDArray[np.float64],
+    vis1: VisibilityModel,
+    vis2: VisibilityModel,
+) -> list[dict[str, object]]:
+    t = THRESHOLDS
+    voxels1 = voxel_downsample(cloud1, voxel_m=t.voxel_m)
+    voxels2 = voxel_downsample(cloud2_in_1, voxel_m=t.voxel_m)
+    if len(voxels1) == 0 or len(voxels2) == 0:
+        return []
+    radius = 1.5 * t.voxel_m
+    only1 = voxels1[
+        ~np.isfinite(cKDTree(voxels2).query(voxels1, distance_upper_bound=radius)[0])
+    ]
+    only2 = voxels2[
+        ~np.isfinite(cKDTree(voxels1).query(voxels2, distance_upper_bound=radius)[0])
+    ]
+    # Tolerance of 2 voxels so the surface itself is not counted as free.
+    free2, occupied2 = vis2.counts(apply(inverse, only1), tolerance_m=2 * t.voxel_m)
+    free1, occupied1 = vis1.counts(only2, tolerance_m=2 * t.voxel_m)
+    disappeared = only1[(free2 >= t.min_free_frames) & (free2 > occupied2)]
+    appeared = only2[(free1 >= t.min_free_frames) & (free1 > occupied1)]
+    clusters = _clusters(disappeared, "disappeared_since_walk1") + _clusters(
+        appeared, "appeared_in_walk2"
+    )
+    clusters.sort(key=lambda c: -int(str(c["voxels"])))
+    return clusters
+
+
+def _clusters(points: NDArray[np.float64], kind: str) -> list[dict[str, object]]:
+    t = THRESHOLDS
+    if len(points) == 0:
+        return []
+    keys = np.floor(points / t.voxel_m).astype(np.int64)
+    low = keys.min(axis=0)
+    grid = np.zeros(tuple(keys.max(axis=0) - low + 1), dtype=bool)
+    grid[tuple((keys - low).T)] = True
+    labels, count = label(grid, structure=np.ones((3, 3, 3), dtype=bool))
+    point_labels = labels[tuple((keys - low).T)]
+    out: list[dict[str, object]] = []
+    for index in range(1, int(count) + 1):
+        members = points[point_labels == index]
+        if len(members) < t.min_cluster_voxels:
+            continue
+        out.append(
+            {
+                "kind": kind,
+                "voxels": len(members),
+                "volume_m3": round(len(members) * t.voxel_m**3, 4),
+                "centroid_m": members.mean(axis=0).round(3).tolist(),
+                "aabb_min_m": members.min(axis=0).round(3).tolist(),
+                "aabb_max_m": members.max(axis=0).round(3).tolist(),
+            }
+        )
+    return out
+
+
+def _write_report(output: Path, report: dict[str, object]) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output) as staging:
+        json_path = Path(staging) / "change_report.json"
+        md_path = Path(staging) / "change_report.md"
+        json_path.write_text(
+            json.dumps(_json_safe(report), indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        md_path.write_text(_markdown(report), encoding="utf-8")
+        json_path.replace(output / json_path.name)
+        md_path.replace(output / md_path.name)
+
+
+def _json_safe(value: object) -> object:
+    """Non-finite floats (e.g. an unscorable fold) become null in JSON."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]  # pyright: ignore[reportUnknownVariableType]
+    return value
+
+
+def _markdown(report: dict[str, object]) -> str:
+    reg = report["registration"]
+    assert isinstance(reg, dict)
+    lines = [
+        "# Change report: walk 2 vs walk 1",
+        "",
+        "Positions are metres in walk 1's world frame. Thresholds were frozen in "
+        "code before any input was read (see `thresholds` in the JSON).",
+        "",
+        "## Registration",
+        "",
+        f"- Status: **{reg['status']}**",
+        f"- Yaw {reg['yaw_deg']} deg, translation {reg['translation_m']} m",
+        f"- Fitness {reg['fitness']}, inlier RMSE {reg['inlier_rmse_cm']} cm, "
+        f"point-to-plane RMSE {reg['point_to_plane_rmse_cm']} cm",
+        f"- Registration uncertainty: **{reg['uncertainty_cm']} cm** "
+        f"({reg['uncertainty_definition']})",
+        "",
+        "| held-out fold | points | median cm | RMS cm | p90 cm | transform disagreement cm |",
+        "|---|---|---|---|---|---|",
+    ]
+    held = reg["held_out"]
+    assert isinstance(held, dict)
+    folds = held["folds"]
+    assert isinstance(folds, list)
+    for fold in folds:
+        assert isinstance(fold, dict)
+        lines.append(
+            f"| fit parity {fold['fit_parity']} | {fold['held_out_points']} | "
+            f"{_fmt(fold['median_cm'])} | {_fmt(fold['rms_cm'])} | {_fmt(fold['p90_cm'])} | "
+            f"{_fmt(fold['transform_disagreement_cm'])} |"
+        )
+    lines += [
+        "",
+        "## Thresholds (frozen)",
+        "",
+        "```json",
+        json.dumps(report["thresholds"], indent=2),
+        "```",
+        "",
+        "## Objects",
+        "",
+        f"Summary: {json.dumps(report['summary'])}",
+        "",
+        "| status | class | walk 1 id | walk 2 id | displacement cm | threshold cm | reason |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    objects = report["objects"]
+    assert isinstance(objects, list)
+    for change in objects:
+        assert isinstance(change, dict)
+        w1, w2 = change["walk1"], change["walk2"]
+        lines.append(
+            f"| {change['status']} | {change['class_name']} | "
+            f"{w1['instance_id'] if isinstance(w1, dict) else '-'} | "
+            f"{w2['instance_id'] if isinstance(w2, dict) else '-'} | "
+            f"{_fmt(change['displacement_cm'])} | {_fmt(change['threshold_cm'])} | "
+            f"{change['reason']} |"
+        )
+    lines += ["", "### Evidence", ""]
+    for change in objects:
+        assert isinstance(change, dict)
+        if change["status"] == "unchanged":
+            continue
+        lines.append(f"- **{change['status']}** {change['class_name']}")
+        for walk in ("walk1", "walk2"):
+            record = change[walk]
+            if isinstance(record, dict):
+                lines.append(
+                    f"  - {walk}: `{record['instance_id']}` at {record['centroid_m']} m; "
+                    f"frames {record['frame_ids']}; evidence {record['evidence_frames']}"
+                )
+        other = change["observed_by_other_walk_frame_ids"]
+        if isinstance(other, (list, tuple)) and other:
+            lines.append(
+                f"  - other walk's frames observing the location: {list(other)[:10]}"
+            )  # pyright: ignore[reportUnknownArgumentType]
+    geometry = report["geometry_changes"]
+    assert isinstance(geometry, dict)
+    clusters = geometry["clusters"]
+    assert isinstance(clusters, list)
+    lines += [
+        "",
+        "## Geometry changes (mutually observed space)",
+        "",
+        str(geometry["method"]),
+        "",
+        "| kind | voxels | volume m3 | centroid m |",
+        "|---|---|---|---|",
+    ]
+    for cluster in clusters:
+        assert isinstance(cluster, dict)
+        lines.append(
+            f"| {cluster['kind']} | {cluster['voxels']} | {cluster['volume_m3']} | {cluster['centroid_m']} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _fmt(value: object) -> str:
+    if isinstance(value, float):
+        return "inf" if not math.isfinite(value) else f"{value:.2f}"
+    return "-" if value is None else str(value)

@@ -2,7 +2,11 @@
 name = "ordo"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = ["numpy>=2.4,<3", "pillow>=12,<13"]
+dependencies = [
+    "numpy>=2.4,<3",
+    "pillow>=12,<13",
+    "scipy>=1.16,<2",
+]
 
 [dependency-groups]
 dev = [
