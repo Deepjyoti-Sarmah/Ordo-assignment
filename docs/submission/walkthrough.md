@@ -37,7 +37,7 @@ Show: the viewer. Choose `.orchestration/objects-sample/context.ply`, `inventory
 
 ## 2:40–3:30 · Change (Part F)
 
-Show: `change_report.md` for Bonn and the contact sheet of the box being placed.
+Show: `change_report.md` for Bonn and one late Bonn frame with only the box on the floor. Don't show the contact sheet: the person's face is unblurred in it.
 
 > "Here someone carries in a box and leaves it. My first version flagged the person, not the box. Now the person is marked transient, and the box shows up in the right place. But it's 54 voxels against a noise level of 57, so the report doesn't claim it. That's the honest result."
 
