@@ -1,11 +1,11 @@
-# Screen recording script (target 4 minutes)
+# Screen recording script (target 4.5 minutes)
 
-Before recording: start the viewer (`cd viewer && npm run dev`) and open these in tabs or terminal panes:
-- the top-down PNGs and change reports
-- the sample's `cloud.ply` and its object inventory, in the viewer
-- the README
+Before recording: start the viewer (`cd viewer && npm run dev`) and have these ready:
+- the supermarket joint cloud and scene (`.orchestration/ordo-run/joint/cloud.ply`, `scene.json`)
+- the global-shutter cloud, inventory and blurred frames (`.orchestration/ordo-run/stereo_gs/cloud.ply`, `.orchestration/objects-stereo_gs/inventory.json` and every file in `.orchestration/objects-stereo_gs/frames/`)
+- the write-up, the README and the Bonn `change_report.md`
 
-Show only blurred outputs. Never show raw footage with people in it.
+Show only blurred outputs. Never show raw footage with people in it. Rehearse the viewer file picks once before recording.
 
 ## 0:00–0:20 · What this is
 
@@ -13,38 +13,42 @@ Show only blurred outputs. Never show raw footage with people in it.
 
 Show: the README's command table.
 
-## 0:20–1:10 · The map (Parts B and D)
+## 0:20–1:20 · Ordo's supermarket (Part A)
 
-Show: the viewer with the LiDAR sample cloud. Orbit once. Then show `topdown.png`.
+Show: the viewer with the joint cloud and `scene.json`. Press Top-down, then orbit once.
 
-> "This is an iPhone LiDAR walk. Depth back-projected through the phone's own poses, no refinement: 1.5 million points in 19 seconds on a laptop CPU. The floor is fitted, 0.4 degrees off the phone's up axis, and the plan is drawn on that fitted floor."
+> "These are Ordo's three walks: mono, global-shutter stereo and rolling-shutter stereo, all fisheye with no calibration. One joint COLMAP model registered all 2,173 frames at 1.2 pixels of reprojection error, so all three walks are in one frame. The yellow lines are the three paths. The dense points come from stereo, with people masked out."
 
-> "One trap here: the video file hides its first frame, so a default decoder puts every colour one frame late. I decode raw samples and check the pairing with an image test before applying colour."
+> "What it doesn't have is scale. Without the stereo baseline these are arbitrary units, so I can't measure anything in this store yet. With the baseline the command rescales it in about 17 minutes."
 
-## 1:10–1:50 · Accuracy (Part C)
+## 1:20–1:50 · Global vs rolling shutter (hardware)
 
-Show: the Bonn laser table in the write-up.
+Show: hardware point 3 in the write-up.
+
+> "Because both stereo pairs are in the same map, I can compare them directly. Both register every frame, but the rolling-shutter pair is worse everywhere: 1.7 against 1.2 pixels of error, ten times the rotation scatter, five times worse row alignment, and a third of the dense points. Track with the global-shutter pair."
+
+## 1:50–2:30 · Accuracy (Part C)
+
+Show: the Bonn laser numbers in the write-up.
 
 > "I couldn't tape-measure Ordo's store, so I measured against a laser scan of a public dataset. One walk passes with 1.7 cm median error; the other fails at 3.1. Over a 5.3 m distance the map is 14 cm short, about 3% too small, and I haven't isolated why. The thresholds were set before the run."
 
-## 1:50–2:40 · Objects (Part E)
+## 2:30–3:20 · Objects (Part E)
 
-Show: the viewer. Choose `.orchestration/objects-sample/context.ply`, `inventory.json` and every file in `frames/`, then click two objects so their blurred evidence frames appear. Rehearse this once before recording.
+Show: the viewer with the global-shutter cloud, its `inventory.json` and its `frames/`. Click a shelf section and the shopping basket so their blurred evidence frames appear.
 
-> "Each detection is placed in 3D through depth and pose, then merged across frames. 32 objects in 11 classes. Each one links back to the frames that saw it, with people blurred before anything is saved. It isn't perfect: this 'refrigerator' is a cabinet."
+> "Each detection is placed in 3D through the map's poses, then merged across frames. On the supermarket an open-vocabulary detector finds 84 objects on the mono walk and 50 here: mostly shelf sections, plus baskets, a cart, fridges and a fire extinguisher. Each links back to the frames that saw it, with people blurred before anything is saved."
 
-`[PENDING: supermarket inventory, 20 seconds]`
-
-## 2:40–3:30 · Change (Part F)
+## 3:20–4:10 · Change (Part F)
 
 Show: `change_report.md` for Bonn and one late Bonn frame with only the box on the floor. Don't show the contact sheet: the person's face is unblurred in it.
 
-> "Here someone carries in a box and leaves it. My first version flagged the person, not the box. Now the person is marked transient, and the box shows up in the right place. But it's 54 voxels against a noise level of 57, so the report doesn't claim it. That's the honest result."
+> "On Bonn, someone carries in a box and leaves it. The person is marked transient and the box shows up in the right place, but at 54 voxels against a noise level of 57 the report doesn't claim it."
 
-`[PENDING: supermarket change across the three walks]`
+> "On Ordo's walks change detection didn't work, and I say so. The point clouds differ twenty-fold in density, so the diff mostly shows density. Object matching calls every shelf section 'moved', because each walk slices the shelving differently. I claim no change in the store."
 
-## 3:30–4:00 · What I'd change in the hardware
+## 4:10–4:30 · What I'd change in the hardware
 
 Show: the hardware section of the write-up.
 
-> "Ordo's clips have no IMU and no calibration, so scale, gravity and the fisheye model all had to be estimated. Ship those with every recording, publish the stereo baseline, and track with the global-shutter pair. That turns this from a research reconstruction into a measurement."
+> "Ship IMU and calibration with every recording, publish the stereo baseline, and track with the global-shutter pair. That turns this from a research reconstruction into a measurement."
