@@ -27,7 +27,7 @@ class PhonePreviewTests(unittest.TestCase):
             (root / "registration.json").write_text(json.dumps({"model_coverage":[
                 {"image":"later.jpg", "source_time_seconds":2},
                 {"image":"first.jpg", "source_time_seconds":1}]}))
-            out = root / "preview.ply"
+            out = root.parent / f"{root.name}-preview.ply"
             run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             rows = out.read_text().split("end_header\n")[1].splitlines()
@@ -37,6 +37,57 @@ class PhonePreviewTests(unittest.TestCase):
             self.assertIn("2/3", run.stdout)
             self.assertIn("unscaled arbitrary SfM units", run.stdout)
 
+    def test_existing_output_is_never_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_minimal_run(root)
+            out = root.parent / f"{root.name}-existing.ply"
+            out.write_text("keep me")
+            run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("refusing to overwrite", run.stderr)
+            self.assertEqual(out.read_text(), "keep me")
+
+    def test_output_inside_run_or_through_symlink_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "run"
+            root.mkdir()
+            self._write_minimal_run(root)
+            inside = root / "frames.json"
+            original = inside.read_text()
+            run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(inside)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(inside.read_text(), original)
+            alias = Path(temp) / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(alias / "new.ply")], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("outside the input run", run.stderr)
+
+    @staticmethod
+    def _write_minimal_run(root: Path) -> None:
+        (root / "model.txt").mkdir(exist_ok=True)
+        (root / "frames.json").write_text(json.dumps([{"image": "one.jpg", "source_time_seconds": 1}]))
+        (root / "registration.json").write_text(json.dumps({"model_coverage": [{"image": "one.jpg", "source_time_seconds": 1}]}))
+        (root / "model.txt/images.txt").write_text("1 1 0 0 0 0 0 0 1 one.jpg\n\n")
+
+    def test_invalid_names_and_times_are_rejected(self) -> None:
+        cases = [
+            ([{"image": "", "source_time_seconds": 1}], "[]"),
+            ([{"image": "one.jpg", "source_time_seconds": -1}], "[]"),
+            ([{"image": "one.jpg", "source_time_seconds": 1}], '{"model_coverage":[{"image":"one.jpg","source_time_seconds":1e999}]}'),
+        ]
+        for frames, registration in cases:
+            with self.subTest(frames=frames, registration=registration), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "model.txt").mkdir()
+                (root / "frames.json").write_text(json.dumps(frames))
+                (root / "registration.json").write_text(registration)
+                out = root.parent / f"{root.name}-invalid.ply"
+                run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2)
+                self.assertFalse(out.exists())
+
     def test_mismatched_manifest_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -45,6 +96,17 @@ class PhonePreviewTests(unittest.TestCase):
             run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(root / "out.ply")], capture_output=True, text=True)
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("cannot read poses", run.stderr)
+
+    def test_manifest_mismatch_names_are_actionable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_minimal_run(root)
+            (root / "registration.json").write_text(json.dumps({"model_coverage": [{"image": "other.jpg", "source_time_seconds": 1}]}))
+            out = root.parent / f"{root.name}-mismatch.ply"
+            run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("registration-only=['other.jpg']", run.stderr)
+            self.assertIn("pose-only=['one.jpg']", run.stderr)
 
 
 if __name__ == "__main__":
