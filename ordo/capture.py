@@ -1,10 +1,17 @@
-"""Validated observations from the legacy shared-intrinsics Stray Scanner export."""
+"""Validated observations from the shared-intrinsics Stray Scanner export.
+
+Both the legacy nine-column odometry layout and the current layout with
+trailing per-frame intrinsics are accepted; the shared ``camera_matrix.csv``
+remains the calibration source for both.
+"""
 
 import csv
+import json
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -13,7 +20,21 @@ from PIL import Image, PngImagePlugin
 # Legacy K is in the landscape ARKit image domain, not the depth domain.
 _CALIBRATION_WIDTH = 1920
 _CALIBRATION_HEIGHT = 1440
+CALIBRATION_SIZE = (_CALIBRATION_WIDTH, _CALIBRATION_HEIGHT)
+# Optional {"width": W, "height": H} written by converters for other domains.
+CALIBRATION_SIZE_FILE = "calibration_size.json"
 _POSE_HEADER = ["timestamp", "frame", "x", "y", "z", "qx", "qy", "qz", "qw"]
+# Current app: per-frame RGB-domain intrinsics follow the legacy columns. They
+# are not used yet; the shared matrix is still written for compatibility.
+_CURRENT_POSE_HEADER = [
+    *_POSE_HEADER,
+    "fx",
+    "fy",
+    "cx",
+    "cy",
+    "distortion_center_x",
+    "distortion_center_y",
+]
 
 type FrameId = str
 type Vector3 = tuple[float, float, float]
@@ -56,17 +77,105 @@ class CaptureError(ValueError):
     """A required export record was missing, malformed, or unreadable."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CameraTrack:
+    """Validated poses and shared calibration, without opening depth or RGB.
+
+    ``calibration`` is in the ``calibration_size`` (width, height) image
+    domain: 1920×1440 for Stray Scanner, or the value recorded in
+    ``calibration_size.json`` by a converter. ``poses`` maps frame IDs to
+    optical camera-to-world transforms; iterate ``sorted(poses)`` for order.
+    """
+
+    calibration: CameraIntrinsics
+    calibration_size: tuple[int, int]
+    poses: Mapping[FrameId, CameraToWorld]
+
+    def intrinsics_for(self, *, width: int, height: int) -> CameraIntrinsics:
+        """Rescale the calibration to a raster with the same field of view."""
+        return _scale_intrinsics(
+            self.calibration, size=self.calibration_size, width=width, height=height
+        )
+
+
+def read_camera_track(directory: Path) -> CameraTrack:
+    """Read calibration and ``odometry.csv``; raise CaptureError if invalid."""
+    return CameraTrack(
+        calibration=_read_calibration(directory / "camera_matrix.csv"),
+        calibration_size=_read_calibration_size(directory),
+        poses=_read_poses(directory / "odometry.csv"),
+    )
+
+
+def _scale_intrinsics(
+    calibration: CameraIntrinsics, *, size: tuple[int, int], width: int, height: int
+) -> CameraIntrinsics:
+    sx, sy = width / size[0], height / size[1]
+    return CameraIntrinsics(
+        fx=calibration.fx * sx,
+        fy=calibration.fy * sy,
+        cx=calibration.cx * sx,
+        cy=calibration.cy * sy,
+    )
+
+
+def _read_calibration_size(directory: Path) -> tuple[int, int]:
+    # Stray Scanner records no image domain; converted exports state theirs.
+    path = directory / CALIBRATION_SIZE_FILE
+    if not path.exists():
+        return CALIBRATION_SIZE
+    try:
+        record: object = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            raise ValueError("expected an object")
+        fields = cast(dict[object, object], record)  # narrowed by isinstance
+        width, height = fields.get("width"), fields.get("height")
+        if not isinstance(width, int) or not isinstance(height, int):
+            raise ValueError("expected integer width and height")
+        if width <= 0 or height <= 0:
+            raise ValueError("expected positive width and height")
+    except (OSError, ValueError) as exc:
+        raise CaptureError(f"{path}: invalid calibration size: {exc}") from exc
+    return (width, height)
+
+
+def write_pose_subset(
+    directory: Path, *, frame_ids: set[FrameId], output: Path
+) -> None:
+    """Copy ``odometry.csv`` rows for ``frame_ids`` verbatim, header included.
+
+    Keeps the source column layout so a derived export reads like the source.
+    Raises CaptureError if a requested frame has no pose row.
+    """
+    source = directory / "odometry.csv"
+    poses = _read_poses(source)
+    missing = sorted(frame_ids - poses.keys())
+    if missing:
+        raise CaptureError(f"{source}: missing pose rows for frames {missing[:5]}")
+    try:
+        lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
+    except OSError as exc:
+        raise CaptureError(f"{source}: {exc}") from exc
+    kept = [lines[0]] + [
+        line
+        for line in lines[1:]
+        if line.strip() and line.split(",")[1].strip() in frame_ids
+    ]
+    output.write_text("".join(kept), encoding="utf-8")
+
+
 def read_capture(directory: Path) -> Iterator[DepthObservation]:
     """Yield one owned raster at a time, sorted by original decimal frame ID.
 
     Index CSV poses and depth PNG paths before decoding any depth. Validate the
     full input as the iterator is exhausted; CaptureError names bad records.
-    The single shared calibration must refer to a 1920×1440 image with the
-    same field of view as the depth raster. No RGB files are opened.
+    The single shared calibration must refer to a 1920×1440 image (or the
+    size in ``calibration_size.json``) with the same field of view as the
+    depth raster. No RGB files are opened.
     """
-    calibration = _read_calibration(directory / "camera_matrix.csv")
+    track = read_camera_track(directory)
     pose_path = directory / "odometry.csv"
-    poses = _read_poses(pose_path)
+    poses = track.poses
     depth_path = directory / "depth"
     try:
         images = sorted(
@@ -102,16 +211,10 @@ def read_capture(directory: Path) -> Iterator[DepthObservation]:
             raise CaptureError(
                 f"{path}: frame {frame_id}: inconsistent depth raster; expected {raster_size}"
             )
-        sx, sy = width / _CALIBRATION_WIDTH, height / _CALIBRATION_HEIGHT
         yield DepthObservation(
             frame_id=frame_id,
             depth_m=depth_m,
-            intrinsics=CameraIntrinsics(
-                fx=calibration.fx * sx,
-                fy=calibration.fy * sy,
-                cx=calibration.cx * sx,
-                cy=calibration.cy * sy,
-            ),
+            intrinsics=track.intrinsics_for(width=width, height=height),
             camera_to_world=pose,
         )
 
@@ -151,20 +254,22 @@ def _read_poses(path: Path) -> dict[FrameId, CameraToWorld]:
     try:
         with path.open(newline="", encoding="utf-8") as stream:
             reader = csv.reader(stream, skipinitialspace=True, strict=True)
-            if next(reader, None) != _POSE_HEADER:
+            header = next(reader, None)
+            if header is None or header not in (_POSE_HEADER, _CURRENT_POSE_HEADER):
                 raise ValueError(
-                    "expected legacy timestamp, frame, x, y, z, qx, qy, qz, qw header"
+                    "expected timestamp, frame, x, y, z, qx, qy, qz, qw header,"
+                    " optionally followed by fx, fy, cx, cy, distortion centre"
                 )
             for row in reader:
                 frame = row[1] if len(row) > 1 else "<unknown>"
                 context = f"{path}:{reader.line_num}: frame {frame}"
                 frame_id = _frame_id(frame, context=context)
-                if len(row) != len(_POSE_HEADER):
-                    raise ValueError("expected nine pose CSV fields")
+                if len(row) != len(header):
+                    raise ValueError(f"expected {len(header)} pose CSV fields")
                 if frame_id in poses:
                     raise ValueError("duplicate pose")
                 timestamp, x, y, z, qx, qy, qz, qw = [
-                    float(value) for value in row[:1] + row[2:]
+                    float(value) for value in row[:1] + row[2:9]
                 ]
                 if not all(
                     math.isfinite(value)

@@ -1,0 +1,58 @@
+# Captures without LiDAR
+
+## What the apps export
+
+**Stray Scanner is iOS-only.** The [scanner repo](https://github.com/strayrobots/scanner) describes it as an iOS RGB-D app for LiDAR devices, and the App Store listing says it requires LiDAR. There is no Stray Scanner Android app: `strayrobots/StrayScannerAndroid` returns 404, and a web search found no port. Its [`DatasetEncoder.swift`](https://github.com/strayrobots/scanner/blob/main/StrayScanner/Helpers/DatasetEncoder.swift) writes depth and confidence only when `frame.sceneDepth` exists. Otherwise it logs `scene depth missing` and still writes `rgb.mp4`, `odometry.csv` and `imu.csv`. On a non-LiDAR iPhone, then, we expect an export with no `depth/` or `confidence/`. That conclusion comes from reading the code. We have not run the app on such a device.
+
+The current [format doc](https://github.com/strayrobots/scanner/blob/main/docs/format.md) and `OdometryEncoder.swift` add per-frame intrinsics to `odometry.csv`. The header is `timestamp, frame, x, y, z, qx, qy, qz, qw, fx, fy, cx, cy, distortion_center_x, distortion_center_y`. `camera_matrix.csv` is still written "for backwards compatibility". `ordo.capture` now accepts both the 9-column and the 15-column header. It ignores the per-frame intrinsics and uses the shared matrix, as before. The pose is unchanged: `simd_quatf(camera.transform) * q_AC`, where `q_AC` is a half-turn about X, so it is optical camera-to-world.
+
+**MultiScan (Android, ARCore)** is described in the [docs](https://3dlg-hcvc.github.io/multiscan/read-the-docs/scanner/index.html). The facts below come from its source at [`smartscenes/multiscan`](https://github.com/smartscenes/multiscan) `main` (`scanner/android/.../ARCoreVideoCaptureActivity.java`, `model/CameraFrameInfo.java`, `model/CameraInfo.java`, `fio/CustomStreamWriter.java`, `reconstruction/scripts/bridge.py`):
+
+| File | Content |
+|---|---|
+| `<ts>_<androidId>.mp4` | ARCore session recording (`RecordingConfig.setMp4DatasetFilePath`). The first video track is the camera. |
+| `<stem>.jsonl` | One JSON object per rendered frame while recording. `timestamp` is `Frame.getTimestamp()` in ns. `transform` is `Camera.getPose().toMatrix()`: a 16-value column-major local-to-world matrix in OpenGL camera axes (+X right, +Y up, −Z forward, relative to image readout, not the display). `intrinsics` is a 9-value column-major K for the unrotated CPU image (`getImageIntrinsics`). The file also has quaternions (`xyzw`), the Android sensor pose and `exposure_duration`. |
+| `<stem>.depth.zlib` | Raw deflate (`Deflater(nowrap=true)`) of concatenated little-endian uint16 raw-depth rasters in mm (`acquireRawDepthImage`, masked `& 0x1FFF`). Written only when the device supports the ARCore Depth API. |
+| `<stem>.confidence.zlib` | Raw deflate of uint8 0–255 confidence rasters (`acquireRawDepthConfidenceImage`). |
+| `<stem>.json` | Metadata. `streams[i].resolution` is `[height, width]`; stream 0 is the CPU image and stream 1 is depth. It also has `depth_unit: "mm"` and `depth_confidence_value_range: [0, 255]`. Every `frequency` is hard-coded to 60. |
+
+There is no IMU file. The ARCore activity never starts `IMUSession`; that class belongs to the plain-camera activity. Upstream pairs jsonl line *i*, video frame *i* and depth frame *i* by index.
+
+## Commands
+
+```bash
+# MultiScan export -> Stray layout (rgb.mp4 is a symlink; nothing is copied or modified)
+uv run --locked --python 3.13 python -m ordo convert-multiscan --input SCAN_DIR --output OUT_DIR
+
+# Fill missing depth (needs the optional extra: uv sync --locked --python 3.13 --extra depth)
+uv run --locked --python 3.13 --extra depth python -m ordo depth --capture OUT_DIR --output OUT_DIR-depth [--stride N]
+```
+
+What `convert-multiscan` does:
+- Optical camera-to-world is `transform` (column-major) with camera Y and Z negated, the same flip as upstream `bridge.py`.
+- The median per-frame K is rescaled from the CPU-image domain to the video's pixel size. A different aspect ratio is an error. Use `--intrinsics-size WxH` when the metadata is missing.
+- The output gets `calibration_size.json` (video width and height), which `ordo.capture` uses in place of Stray's fixed 1920×1440 domain.
+- ARCore confidence maps to Stray's 0/1/2 as `<64 / <192 / ≥192`. This is our choice, not an upstream rule.
+- `conversion_report.json` records the frame counts of each stream and what was dropped.
+
+What `ordo depth` does:
+- Runs `depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf`, pinned to revision `8078d68a` and checked against the `model.safetensors` SHA-256, on CPU. Weights go to the Hugging Face user cache, outside the repo.
+- Writes 256-wide uint16-mm `depth/`, heuristic `confidence/` (0 invalid, 1 depth discontinuity, 2 smooth), the selected `odometry.csv` rows, the calibration files and links to `rgb.mp4`/`imu.csv`.
+- Writes `depth_provenance.json`, which labels the depth `estimated_monocular` and records the model, hash, stride, runtime, CPU, cores, RAM and load average.
+- **Scale:** each selected frame is matched (ORB) to the next frame at least 10 cm away. Matches are triangulated with the recorded metric poses (≥1° parallax, ≤1.5 px reprojection). One scale, the median log ratio of triangulated to model depth, is applied per capture (`--scale capture`). `frame` and `none` are reported for comparison. Tape measurements are never used.
+- **Pairing:** decoded RGB index + offset = pose ID. The offset in −2…2 is chosen by which offset makes the most matches triangulate consistently with the poses. The votes are reported, and `--rgb-frame-offset` overrides the choice.
+- **Consistency:** frame *i*'s depth is back-projected into frame *i*+1 and compared with frame *i*+1's depth. The report gives median and p90 in cm. Occlusions are not masked.
+- If the capture also has sensor depth, the estimate is compared with it per scale mode. This is evaluation only and never feeds the fit.
+
+## Evidence on the public LiDAR sample (8653a2142b)
+
+See the final section of the agent report for the measured numbers. Notable finding: on this sample, decoded RGB frame *i* matches pose and depth ID *i*+1, not *i*. Triangulation with offset +1 accepts about 5× more matches than with offset 0, and their spread against LiDAR is about 4× tighter (MAD 0.04 vs 0.19 of the ratio). Any consumer that colours depth by `video index == frame ID` is off by one frame on this sample.
+
+## Not verified
+
+- No real MultiScan export or non-LiDAR Stray export has been processed. The converter was tested only on generated fixtures built from the source-code reading above.
+- Whether the ARCore MP4 has the CPU image's resolution and field of view. The converter checks only the aspect ratio.
+- Whether jsonl, video and depth stay index-aligned when frames drop. Upstream assumes they do, and so do we. Timestamps are kept, but frames are not matched by them.
+- Display-rotation tags: the converter refuses a video with rotation metadata.
+- What the metadata JSON contains on devices without the Depth API. The app sets the depth fields inside a block that throws without depth, so the file may be missing or incomplete. Pass `--intrinsics-size`.
+- Whether Depth Anything V2 metric outputs axial depth or ray length. Our pipeline assumes axial. The scale fit absorbs a global bias but not the radial pattern.
