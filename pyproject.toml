@@ -2,7 +2,15 @@
 name = "ordo"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = ["numpy>=2.4,<3", "pillow>=12,<13"]
+dependencies = [
+    "numpy>=2.4,<3",
+    "opencv-python-headless>=4.12,<5",
+    "pillow>=12,<13",
+]
+
+[project.optional-dependencies]
+# Monocular depth estimation only; tests use a fake estimator and never load it.
+depth = ["torch>=2.9,<3", "transformers>=4.57,<5"]
 
 [dependency-groups]
 dev = [
@@ -11,13 +19,33 @@ dev = [
     "ruff>=0.15,<1",
 ]
 
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+# CPU wheels keep the optional depth extra free of CUDA runtime downloads.
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.ruff]
-include = ["ordo/**/*.py", "tests/test_reconstruction.py", "tests/test_map.py", "pyproject.toml"]
+include = [
+    "ordo/**/*.py",
+    "tests/test_reconstruction.py",
+    "tests/test_map.py",
+    "tests/test_depth.py",
+    "pyproject.toml",
+]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN"]
 
 [tool.pyright]
-include = ["ordo", "tests/test_reconstruction.py", "tests/test_map.py"]
+include = [
+    "ordo",
+    "tests/test_reconstruction.py",
+    "tests/test_map.py",
+    "tests/test_depth.py",
+]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

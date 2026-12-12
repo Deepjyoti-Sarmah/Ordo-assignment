@@ -8,7 +8,7 @@ pairing rule in `ordo.pairing` decides what a sample ordinal means.
 
 import json
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -64,11 +64,12 @@ def probe_video(path: Path) -> VideoStream:
     )
 
 
-def iter_rgb(path: Path, *, width: int, height: int) -> Iterator[NDArray[np.uint8]]:
+def iter_rgb(path: Path, *, width: int, height: int) -> Generator[NDArray[np.uint8]]:
     """Stream every encoded sample (edit list ignored) resized to width×height.
 
     Yields owned (height, width, 3) uint8 sRGB arrays in presentation order,
     one at a time; area resampling averages each output pixel's footprint.
+    Closing the generator early stops ffmpeg.
     Raises VideoError if ffmpeg fails or the stream ends mid-frame.
     """
     command = [

@@ -213,7 +213,7 @@ class LedgerTests(TestCase):
             )
             index = index_capture(root)
             observation = read_observation(index, "000000", image_size=(64, 48))
-        self.assertEqual(index.export_format, "per_frame_intrinsics")
+        self.assertEqual(index.track.export_format, "per_frame_intrinsics")
         k = observation.intrinsics
         self.assertEqual((k.fx, k.fy, k.cx, k.cy), (40.0, 30.0, 15.0, 10.0))
 
