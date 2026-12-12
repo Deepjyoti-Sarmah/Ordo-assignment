@@ -5,13 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 MAX_FRAMES = 120
 THREADS = 2
+MAX_IMAGE_SIZE = 1280
+MAX_FEATURES = 3072
+SEQUENTIAL_OVERLAP = 5
 
 
 def run(command: list[str], *, stage: str) -> subprocess.CompletedProcess[str]:
@@ -20,6 +25,46 @@ def run(command: list[str], *, stage: str) -> subprocess.CompletedProcess[str]:
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or error.stdout or str(error)).strip()
         raise RuntimeError(f"{stage} failed: {detail}") from error
+
+
+class SampledFrame(TypedDict):
+    image: str
+    requested_time_seconds: float
+    source_time_seconds: float
+
+
+def sample_frames(
+    ffmpeg: str, video: Path, images: Path, *, interval: float, max_frames: int,
+) -> list[SampledFrame]:
+    """Write bounded JPEG samples into an empty directory; times are seconds on FFmpeg's input timeline."""
+    # Select the first available frame at or after each sampling target. Cap the
+    # filter output before showinfo so encoder lookahead cannot log extra samples.
+    filters = (
+        f"select='gte(t,selected_n*{interval:.17g})',trim=end_frame={max_frames},"
+        f"scale={MAX_IMAGE_SIZE}:{MAX_IMAGE_SIZE}:force_original_aspect_ratio=decrease:"
+        "force_divisible_by=2,showinfo"
+    )
+    extraction = run([
+        ffmpeg, "-hide_banner", "-nostats", "-loglevel", "info", "-threads", str(THREADS),
+        "-i", str(video), "-map", "0:v:0", "-filter_threads", str(THREADS), "-vf", filters,
+        "-fps_mode", "passthrough", "-q:v", "3", "-threads:v", str(THREADS),
+        "-frames:v", str(max_frames), str(images / "frame_%05d.jpg"),
+    ], stage="sequential frame extraction")
+    rows = re.findall(r"\[Parsed_showinfo_[^\]]+\]\s+n:\s*(\d+)\s+pts:\s*\S+\s+pts_time:\s*(\S+)", extraction.stderr)
+    paths = sorted(images.glob("frame_*.jpg"))
+    if len(rows) != len(paths):
+        raise RuntimeError(f"frame sampling failed: FFmpeg wrote {len(paths)} images but logged {len(rows)} timestamps")
+    if len(paths) < 2:
+        raise RuntimeError("frame sampling failed: fewer than two requested samples decoded")
+    manifest: list[SampledFrame] = []
+    for index, (path, (ordinal, source_time)) in enumerate(zip(paths, rows, strict=True)):
+        timestamp = float(source_time)
+        if (int(ordinal) != index or path.name != f"frame_{index + 1:05d}.jpg"
+                or not math.isfinite(timestamp) or timestamp < 0
+                or (manifest and timestamp <= manifest[-1]["source_time_seconds"])):
+            raise RuntimeError(f"frame sampling failed: unexpected FFmpeg image order or timestamp at {path.name}: {source_time}")
+        manifest.append({"image": path.name, "requested_time_seconds": index * interval, "source_time_seconds": timestamp})
+    return manifest
 
 
 def _require_private_output(parser: argparse.ArgumentParser, output: Path) -> None:
@@ -57,9 +102,9 @@ def main() -> int:
     _require_private_output(parser, root)
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         parser.error(f"output must be an empty directory: {root}")
-    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
-    if not ffmpeg or not ffprobe:
-        parser.error("install ffmpeg (including ffprobe) and retry")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        parser.error("install ffmpeg and retry")
     try:
         import pycolmap
     except ImportError:
@@ -69,38 +114,32 @@ def main() -> int:
     images = root / "images"
     images.mkdir()
     try:
-        probed = run([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video)], stage="video probe")
-        duration = float(probed.stdout.strip())
-        if not math.isfinite(duration) or duration <= 0:
-            raise RuntimeError("video probe failed: duration is not finite and positive")
-        timestamps = [i * args.interval for i in range(min(args.max_frames, math.ceil(duration / args.interval))) if i * args.interval < duration]
-        if len(timestamps) < 2:
-            raise RuntimeError("frame sampling failed: video must contain at least two requested source sample times")
-        manifest: list[dict[str, object]] = []
-        for index, seconds in enumerate(timestamps):
-            filename = f"frame_{index:05d}_t{seconds:010.3f}.jpg"
-            run([ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{seconds:.6f}", "-i", str(video), "-frames:v", "1", "-q:v", "2", str(images / filename)], stage=f"frame extraction at {seconds:.3f}s")
-            if not (images / filename).is_file() or (images / filename).stat().st_size == 0:
-                raise RuntimeError(f"frame extraction failed at {seconds:.3f}s: no image was written")
-            manifest.append({"image": filename, "source_time_seconds": seconds})
+        manifest = sample_frames(ffmpeg, video, images, interval=args.interval, max_frames=args.max_frames)
+        source_times = {frame["image"]: frame["source_time_seconds"] for frame in manifest}
         (root / "frames.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
         database = root / "database.db"
         extraction_options = pycolmap.SiftExtractionOptions()
         extraction_options.num_threads = THREADS
+        extraction_options.max_image_size = MAX_IMAGE_SIZE
+        extraction_options.max_num_features = MAX_FEATURES
         matching_options = pycolmap.SiftMatchingOptions()
         matching_options.num_threads = THREADS
         mapping_options = pycolmap.IncrementalPipelineOptions()
         mapping_options.num_threads = THREADS
         mapping_options.mapper.num_threads = THREADS
         pycolmap.extract_features(database_path=str(database), image_path=str(images), camera_mode=pycolmap.CameraMode.SINGLE, sift_options=extraction_options, device=pycolmap.Device.cpu)
-        pycolmap.match_exhaustive(database_path=str(database), sift_options=matching_options, device=pycolmap.Device.cpu)
+        sequential_options = pycolmap.SequentialMatchingOptions()
+        sequential_options.overlap = SEQUENTIAL_OVERLAP
+        sequential_options.quadratic_overlap = True  # Also test bounded longer temporal offsets.
+        sequential_options.loop_detection = False
+        pycolmap.match_sequential(database_path=str(database), sift_options=matching_options, matching_options=sequential_options, device=pycolmap.Device.cpu)
         models = pycolmap.incremental_mapping(database_path=str(database), image_path=str(images), output_path=str(root / "sparse"), options=mapping_options)
         if not models:
             raise RuntimeError("mapping failed: no sparse models; increase texture/parallax or adjust sampling")
         model = max(models.values(), key=lambda reconstruction: reconstruction.num_reg_images())
         registered = int(model.num_reg_images())
-        coverage = [{"image": model.images[image_id].name, "source_time_seconds": next(item["source_time_seconds"] for item in manifest if item["image"] == model.images[image_id].name)} for image_id in model.reg_image_ids()]
+        coverage = [{"image": model.images[image_id].name, "source_time_seconds": source_times[model.images[image_id].name]} for image_id in model.reg_image_ids()]
         if registered < 2:
             raise RuntimeError(f"mapping failed: only {registered} images registered; need at least 2")
         text_path = root / "model.txt"
@@ -110,7 +149,7 @@ def main() -> int:
         model.export_PLY(str(ply_path))
         if not ply_path.is_file() or ply_path.stat().st_size == 0:
             raise RuntimeError("PLY export failed: output is missing or empty")
-        report = {"status": "registered", "sampled_frames": len(manifest), "registered_images": registered, "model_coverage": coverage, "source_times_seconds": timestamps, "ply": "sparse.ply", "poses": "model.txt/images.txt (COLMAP world-to-camera quaternion and translation)", "scale": "unscaled arbitrary SfM units"}
+        report = {"status": "registered", "sampled_frames": len(manifest), "registered_images": registered, "model_coverage": coverage, "source_times_seconds": [item["source_time_seconds"] for item in manifest], "matching": {"strategy": "sequential", "overlap": SEQUENTIAL_OVERLAP, "quadratic_overlap": True, "loop_detection": False}, "ply": "sparse.ply", "poses": "model.txt/images.txt (COLMAP world-to-camera quaternion and translation)", "scale": "unscaled arbitrary SfM units"}
         (root / "registration.json").write_text(json.dumps(report, indent=2) + "\n")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
