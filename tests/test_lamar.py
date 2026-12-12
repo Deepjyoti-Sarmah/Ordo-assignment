@@ -209,3 +209,17 @@ class ConvertTests(TestCase):
             self.assertEqual(stored["counts"]["missing_pose"], 1)
             with self.assertRaisesRegex(LamarError, "already contains"):
                 convert_session(session, out, options=ConvertOptions())
+
+    def test_skips_gravity_alignment_when_estimates_disagree(self) -> None:
+        with TemporaryDirectory() as tmp:
+            session = write_session(Path(tmp))
+            # Down at t=3000 is 90° from down at t=1000 under the same rotation.
+            (session / "gravity.txt").write_text(
+                "1000, rig, 1, 0, 0\n3000, rig, 0, 1, 0\n"
+            )
+            out = Path(tmp) / "out"
+            convert_session(session, out, options=ConvertOptions())
+            stored = json.loads((out / "provenance.json").read_text())
+            self.assertIn("not applied", stored["world"]["gravity_alignment"])
+            pose = index_capture(out).poses["000002"].camera_to_world
+            assert_allclose(pose.translation_m, [1.1, 2.0, 4.0], atol=1e-9)

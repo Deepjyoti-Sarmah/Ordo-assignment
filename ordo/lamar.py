@@ -434,6 +434,9 @@ class ConvertOptions:
     max_depth_dt_ms: float = 50.0
     depth_scale: int = 2
     gravity_align: bool = True
+    # Above this p95 spread the per-pose gravity estimates disagree too much
+    # for one world rotation; the world is then left as recorded.
+    max_gravity_spread_deg: float = 2.0
     fps: float = 30.0
 
 
@@ -460,7 +463,12 @@ def convert_session(
     if (output / "odometry.csv").exists():
         raise LamarError(f"{output}: already contains a converted capture")
     kept = list(session.images[camera.sensor_id])[:: options.stride]
-    alignment = gravity_up_alignment(session) if options.gravity_align else None
+    estimate = gravity_up_alignment(session) if options.gravity_align else None
+    alignment = (
+        estimate
+        if estimate is not None and estimate[1] <= options.max_gravity_spread_deg
+        else None
+    )
     world_fix = alignment[0] if alignment else RigidTransform.of(np.eye(3), np.zeros(3))
     lut = _read_lut(session_dir / "depth_LUT.npy") if session.depths else None
     has_depth_extrinsic = _DEPTH_SENSOR in session.rig_from_sensor
@@ -606,7 +614,11 @@ def convert_session(
             "kept_component": session.kept_component,
             "frame": "session-local device odometry (starts near identity); not the"
             " LaMAR common map frame",
-            "gravity_alignment": None
+            "gravity_estimate_spread_p95_deg": None
+            if estimate is None
+            else estimate[1],
+            "gravity_alignment": f"not applied (spread > {options.max_gravity_spread_deg}°"
+            " or disabled or no gravity.txt); world axes as recorded"
             if alignment is None
             else {
                 "rotation_world_fix": alignment[0].rotation.tolist(),
