@@ -8,10 +8,12 @@ from pathlib import Path
 from ordo.capture import CaptureError
 from ordo.depth_estimation import SCALE_MODES, ScaleMode, estimate_capture_depth
 from ordo.depth_model import MODEL_CHOICES, DepthModelError, load_depth_anything
+from ordo.change import ChangeInputError, detect_changes
 from ordo.mapping import MapOptions, map_capture
 from ordo.multiscan import convert_multiscan
 from ordo.reconstruction import reconstruct
 from ordo.video import VideoError
+from ordo.walk_outputs import WalkOutputError
 
 
 def main() -> int:
@@ -61,11 +63,31 @@ def main() -> int:
         "--intrinsics-size",
         help="WIDTHxHEIGHT image domain of the recorded intrinsics, if metadata is missing",
     )
+    change = commands.add_parser(
+        "change", help="register walk 2 to walk 1 and report object changes"
+    )
+    for name in ("walk1", "walk2", "output"):
+        change.add_argument(f"--{name}", required=True, type=Path)
+    # Without inventories only the geometry-level change is reported.
+    for name in ("objects1", "objects2"):
+        change.add_argument(f"--{name}", type=Path)
+    change.add_argument(
+        "--common-frame",
+        action="store_true",
+        help="walks share one frame (joint SfM): skip coarse registration",
+    )
+    change.add_argument(
+        "--scale-unknown",
+        action="store_true",
+        help="map units are not metres; use a nominal chest-height scale",
+    )
     args = parser.parse_args()
     if args.command == "depth":
         return _run_depth(args)
     if args.command == "convert-multiscan":
         return _run_convert(args)
+    if args.command == "change":
+        return _change(args)
     capture: object = args.capture
     output: object = args.output
     if not isinstance(capture, Path) or not isinstance(output, Path):
@@ -160,6 +182,34 @@ def _run_convert(args: argparse.Namespace) -> int:
         print(f"convert-multiscan: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def _change(args: argparse.Namespace) -> int:
+    paths: dict[str, Path | None] = {}
+    for name in ("walk1", "objects1", "walk2", "objects2", "output"):
+        value: object = getattr(args, name)
+        if value is not None and not isinstance(value, Path):
+            raise SystemExit(f"change: --{name} must be a path")
+        paths[name] = value
+    walk1, walk2, output = paths["walk1"], paths["walk2"], paths["output"]
+    assert walk1 is not None and walk2 is not None and output is not None
+    if (paths["objects1"] is None) != (paths["objects2"] is None):
+        raise SystemExit("change: give both --objects1 and --objects2, or neither")
+    try:
+        report = detect_changes(
+            walk1=walk1,
+            objects1=paths["objects1"],
+            walk2=walk2,
+            objects2=paths["objects2"],
+            output=output,
+            common_frame=bool(args.common_frame),
+            scale_unknown=bool(args.scale_unknown),
+        )
+    except (WalkOutputError, ChangeInputError, OSError) as exc:
+        print(f"change: {exc}", file=sys.stderr)
+        return 1
+    print(f"change: wrote {output / 'change_report.json'}; {report['summary']}")
     return 0
 
 

@@ -6,6 +6,7 @@ dependencies = [
     "numpy>=2.4,<3",
     "opencv-python-headless>=4.12,<5",
     "pillow>=12,<13",
+    "scipy>=1.16,<2",
 ]
 
 [project.optional-dependencies]
@@ -17,6 +18,7 @@ dev = [
     "jsonschema>=4.26.0",
     "pyright>=1.1.408,<2",
     "ruff>=0.15,<1",
+    "scipy-stubs>=1.16",
 ]
 
 [tool.uv.sources]
@@ -29,11 +31,15 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.ruff]
+# Agent worktrees and local evidence live inside the checkout but are not project code.
+extend-exclude = [".claude", ".orchestration"]
 include = [
     "ordo/**/*.py",
     "tests/test_reconstruction.py",
     "tests/test_map.py",
     "tests/test_depth.py",
+    "tests/test_change.py",
+    "scripts/change_selftest.py",
     "pyproject.toml",
 ]
 
@@ -46,6 +52,8 @@ include = [
     "tests/test_reconstruction.py",
     "tests/test_map.py",
     "tests/test_depth.py",
+    "tests/test_change.py",
+    "scripts/change_selftest.py",
 ]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"
