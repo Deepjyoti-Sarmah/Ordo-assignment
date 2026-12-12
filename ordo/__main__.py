@@ -1,9 +1,14 @@
-"""Command line for local reconstruction."""
+"""Command line for local reconstruction and object inventory."""
 
 import argparse
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+from numpy.typing import NDArray
 
 from ordo.capture import CaptureError
 from ordo.change import ChangeInputError, detect_changes
@@ -12,8 +17,13 @@ from ordo.depth_model import MODEL_CHOICES, DepthModelError, load_depth_anything
 from ordo.mapping import MapOptions, map_capture
 from ordo.multiscan import convert_multiscan
 from ordo.reconstruction import reconstruct
+
+if TYPE_CHECKING:
+    from ordo.inventory import RgbSample
 from ordo.video import VideoError
 from ordo.walk_outputs import WalkOutputError
+
+DEFAULT_WEIGHTS = Path(".cache/models/yolo11m-seg.pt")
 
 
 def main() -> int:
@@ -81,6 +91,29 @@ def main() -> int:
         action="store_true",
         help="map units are not metres; use a nominal chest-height scale",
     )
+    objects = commands.add_parser(
+        "objects",
+        help="detect, localize and deduplicate Object Instances with redacted evidence",
+    )
+    objects.add_argument("--capture", required=True, type=Path)
+    objects.add_argument("--output", required=True, type=Path)
+    objects.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
+    objects.add_argument(
+        "--stride", type=int, default=5, help="detect on frame IDs divisible by N"
+    )
+    objects.add_argument("--min-score", type=float, default=0.4)
+    objects.add_argument(
+        "--person-score",
+        type=float,
+        default=0.1,
+        help="blur people detected at or above this score",
+    )
+    objects.add_argument("--merge-distance-m", type=float, default=0.5)
+    objects.add_argument("--min-views", type=int, default=2)
+    objects.add_argument("--max-depth-m", type=float, default=5.0)
+    objects.add_argument("--min-points", type=int, default=20)
+    objects.add_argument("--image-size", type=int, default=960)
+    objects.add_argument("--no-cloud", action="store_true")
     args = parser.parse_args()
     if args.command == "depth":
         return _run_depth(args)
@@ -92,6 +125,8 @@ def main() -> int:
     output: object = args.output
     if not isinstance(capture, Path) or not isinstance(output, Path):
         parser.error("capture and output must be paths")
+    if args.command == "objects":
+        return _objects(args, capture=capture, output=output)
     if args.command == "map":
         try:
             options = MapOptions(
@@ -162,6 +197,51 @@ def _run_depth(args: argparse.Namespace) -> int:
     return 0
 
 
+def _objects(args: argparse.Namespace, *, capture: Path, output: Path) -> int:
+    # Imported here so other commands never pay for (or require) the detector.
+    from ordo.inventory import InventoryError, InventorySettings, build_inventory
+    from ordo.video import iter_rgb, probe_video
+    from ordo.yolo import YoloDetector
+
+    settings = InventorySettings(
+        stride=int(args.stride),
+        min_score=float(args.min_score),
+        person_score=float(args.person_score),
+        merge_distance_m=float(args.merge_distance_m),
+        min_views=int(args.min_views),
+        max_depth_m=float(args.max_depth_m),
+        min_points=int(args.min_points),
+        write_cloud=not bool(args.no_cloud),
+    )
+    try:
+        detector = YoloDetector(
+            Path(args.weights),
+            min_score=min(settings.min_score, settings.person_score),
+            image_size=int(args.image_size),
+        )
+        video = probe_video(capture / "rgb.mp4")
+        result = build_inventory(
+            capture,
+            output=output,
+            samples=_samples(
+                iter_rgb(video.path, width=video.width, height=video.height),
+                pts_s=video.sample_pts_s,
+            ),
+            sample_count=len(video.sample_pts_s),
+            detector=detector,
+            settings=settings,
+        )
+    except (CaptureError, InventoryError, VideoError, OSError, RuntimeError) as exc:
+        print(f"objects: {exc}", file=sys.stderr)
+        return 1
+    classes = ", ".join(f"{k}={v}" for k, v in result.per_class.items())
+    print(
+        f"objects: {result.supported} supported instances ({classes}); "
+        f"{result.unsupported} single-view candidates excluded; see {output}/report.json"
+    )
+    return 0
+
+
 def _run_convert(args: argparse.Namespace) -> int:
     source: object = args.input
     output: object = args.output
@@ -211,6 +291,21 @@ def _change(args: argparse.Namespace) -> int:
         return 1
     print(f"change: wrote {output / 'change_report.json'}; {report['summary']}")
     return 0
+
+
+def _samples(
+    images: Iterator[NDArray[np.uint8]], *, pts_s: tuple[float, ...]
+) -> Iterator["RgbSample"]:
+    """Number raw video samples and report progress every 25 samples."""
+    from ordo.inventory import RgbSample
+
+    for ordinal, image in enumerate(images):
+        if ordinal % 25 == 0:
+            print(
+                f"objects: sample {ordinal}/{len(pts_s)}", file=sys.stderr, flush=True
+            )
+        pts = pts_s[ordinal] if ordinal < len(pts_s) else None
+        yield RgbSample(ordinal=ordinal, pts_s=pts, image=image)
 
 
 if __name__ == "__main__":

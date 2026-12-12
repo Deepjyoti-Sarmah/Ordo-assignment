@@ -96,6 +96,25 @@ class SceneLoaderTests(unittest.TestCase):
             with self.assertRaisesRegex(SceneValidationError, message):
                 load_scene(path)
 
+    def test_inventory_fields_are_typed_and_validated(self) -> None:
+        def manifest(obj: dict[str, object], ev: dict[str, object]) -> dict[str, object]:
+            base_ev: dict[str, object] = {"frame_id": 5, **ev}
+            return {"version": 1, "title": "x", "up_axis": "y", "objects": [{"id": "cup-01", "label": "cup", "position_m": [0, 0, 0], "evidence": [base_ev], **obj}]}
+        good = manifest({"aabb_m": {"min_m": [0, 0, 0], "max_m": [1, 1, 1]}, "views": 2, "confidence": 0.5, "support": "supported"},
+                        {"timestamp_s": 1.5, "bbox_px": [1, 2, 3, 4], "sha256": "a" * 64, "review": "pending_human_review"})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scene.json"
+            path.write_text(json.dumps(good), encoding="utf-8")
+            obj = load_scene(path).objects[0]
+            self.assertEqual((obj.aabb_m, obj.views, obj.confidence, obj.support), (((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)), 2, 0.5, "supported"))
+            self.assertEqual((obj.evidence[0].bbox_px, obj.evidence[0].sha256, obj.evidence[0].review), ((1.0, 2.0, 3.0, 4.0), "a" * 64, "pending_human_review"))
+        self.assert_rejected_manifest(manifest({"aabb_m": {"min_m": [2, 0, 0], "max_m": [1, 1, 1]}}, {}), "aabb_m")
+        self.assert_rejected_manifest(manifest({"views": 0}, {}), "views")
+        self.assert_rejected_manifest(manifest({"confidence": 1.5}, {}), "confidence")
+        self.assert_rejected_manifest(manifest({}, {"sha256": "ABC"}), "sha256")
+        self.assert_rejected_manifest(manifest({}, {"bbox_px": [3, 0, 1, 1]}), "bbox_px")
+        self.assert_rejected_manifest(manifest({}, {"review": "approved-by-detector"}), "review")
+
     def assert_rejected_manifest(self, manifest: dict[str, object], message: str) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scene.json"

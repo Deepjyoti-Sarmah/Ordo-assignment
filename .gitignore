@@ -9,3 +9,5 @@ __pycache__/
 /.ruff_cache/
 *.ply
 /.venv-phone/
+# Detector weights and other local caches.
+/.cache/

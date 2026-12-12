@@ -103,6 +103,25 @@ try {
   const view = await page.evaluate(() => ({position:window.viewerCamera.position.toArray(),up:window.viewerCamera.up.toArray()}));
   assert.ok(view.position[2] > 5 && Math.abs(view.position[1]) < 0.01, `camera should look down +Z: ${JSON.stringify(view)}`);
   assert.deepEqual(view.up,[0,1,0]);
+  // Inventory instance: 3D click selects it; frame navigator steps through supporting frames.
+  const inventory={version:1,title:'Inventory synthetic test',up_axis:'y',objects:[{id:'cup-01',label:'cup',position_m:[0.4,0.3,-0.2],aabb_m:{min_m:[0.3,0.2,-0.3],max_m:[0.5,0.4,-0.1]},views:2,confidence:0.9,evidence:[{frame_id:1,caption:'first view',image:'frames/frame-000001.png',bbox_px:[0,0,1,1],timestamp_s:10.5,review:'pending_human_review'},{frame_id:2,caption:'second view',image:'frames/frame-000002.png'}]}]};
+  await page.locator('#manifest').evaluate((input, text) => { const f=new File([text],'inventory.json',{type:'application/json'}); Object.defineProperty(input,'files',{configurable:true,value:[f]}); input.dispatchEvent(new Event('change',{bubbles:true})); }, JSON.stringify(inventory));
+  await expectStatus(page,/Inventory synthetic test/);
+  await imagePicker.setInputFiles([{name:'frame-000001.png',mimeType:'image/png',buffer:png},{name:'frame-000002.png',mimeType:'image/png',buffer:png}]);
+  await page.waitForTimeout(100);
+  const point = await page.evaluate(() => { const c=window.viewerCamera; c.updateMatrixWorld(); const v=c.position.clone().set(0.4,0.3,-0.2).project(c); const r=document.querySelector('#view canvas').getBoundingClientRect(); return {x:r.left+(v.x+1)/2*r.width,y:r.top+(1-v.y)/2*r.height}; });
+  await page.mouse.click(point.x, point.y);
+  await page.waitForFunction(() => window.viewerSelection?.()==='cup-01');
+  assert.match(await page.locator('#evidence').innerText(), /ID cup-01 · 2 views/);
+  assert.match(await page.locator('#evidence').innerText(), /Frame 1: first view/);
+  assert.match(await page.locator('#evidence').innerText(), /pose time 10\.500 s · pending_human_review/);
+  await page.locator('#evidence img').waitFor();
+  await page.locator('#evidence .bbox').waitFor();
+  await page.getByRole('button',{name:'Next ▶'}).click();
+  assert.match(await page.locator('#evidence').innerText(), /2 \/ 2[\s\S]*Frame 2: second view/);
+  await page.locator('#evidence img').waitFor();
+  await page.getByRole('button',{name:'◀ Prev'}).click();
+  assert.match(await page.locator('#evidence').innerText(), /Frame 1: first view/);
   assert.deepEqual(errors,[]);
-  console.log('PASS: local blob image, keyboard selection, traversal/missing/invalid fallback, selection clearing, z-up viewport, no page errors');
+  console.log('PASS: inventory 3D click + frame navigation, local blob image, keyboard selection, traversal/missing/invalid fallback, selection clearing, z-up viewport, no page errors');
 } finally { await browser.close(); await rm(root,{recursive:true,force:true}); }
