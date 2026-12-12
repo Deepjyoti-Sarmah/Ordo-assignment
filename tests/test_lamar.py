@@ -221,5 +221,5 @@ class ConvertTests(TestCase):
             convert_session(session, out, options=ConvertOptions())
             stored = json.loads((out / "provenance.json").read_text())
             self.assertIn("not applied", stored["world"]["gravity_alignment"])
-            pose = index_capture(out).poses["000002"].camera_to_world
+            pose = index_capture(out).track.poses["000002"].camera_to_world
             assert_allclose(pose.translation_m, [1.1, 2.0, 4.0], atol=1e-9)
