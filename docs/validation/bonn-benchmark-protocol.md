@@ -13,7 +13,7 @@ The protocol does **not** measure our own capture, the user's scene, ARKit/phone
 | Item | Value |
 |---|---|
 | Reference | `rgbd_bonn_groundtruth_1mm_section.zip` from `https://www.ipb.uni-bonn.de/html/projects/rgbd_dynamic2019/`. Archive SHA-256 `1ce515267759537eb534ba14327f81e98a3459c7d956bd4b23a9964f69467d35`. Extracted PLY SHA-256 `1ef4751f492158bc0f0e813cfd2cb1a64d2123f300f50048befac976da61e50b`. 54,676,774 vertices (ASCII; `x y z red green blue scalar_Scalar_field`). Bounds in metres: min (-2.960, -1.971, -5.123), max (2.630, 3.332, -1.043). |
-| Evaluated sequence | `rgbd_bonn_static_close_far.zip` (publisher lists 1.0 GB). This is one of the two static sequences; the other, `rgbd_bonn_static`, is 5.8 GB. Not downloaded yet, so its digest is still to be recorded. |
+| Evaluated sequence | `rgbd_bonn_static_close_far.zip` (publisher lists 1.0 GB), SHA-256 `a9fa11127385728c167df64eae8dd36609f61c1cff4a3d9f2b9af79579677ce2`. This is one of the two static sequences; the other, `rgbd_bonn_static`, is 5.8 GB. |
 | Pilot sequence | `rgbd_bonn_synchronous.zip`, SHA-256 `80fc209a7b2905cf3a6dbdafd563b6d3ffb59e23baed8c988c526a629ce53534`. It is dynamic, so it was used only for the pose-chain pilot below. |
 | Retrieval | 2026-12-12, local copies under the git-ignored `data/external/bonn-rgbd/`. |
 | Terms | The publisher page has no licence text; it asks users to cite the ReFusion paper. Terms status is **unknown**. Commit only code, digests and aggregate numbers. Never commit or publish the dataset, crops, fused clouds or renders. |
@@ -66,4 +66,8 @@ Each report records: the sequence and its digests; the frame count and stride; t
 
 ## Pilot (pose-chain smoke test, not a protocol result)
 
-Not yet recorded.
+On 2026-12-12 we converted the dynamic `rgbd_bonn_synchronous` sequence with `convert-bonn` (publisher policy), mapped it with `ordo map` (stride 2, 165 fused frames) and compared it with the laser section, with no registration. The median cloud-to-reference distance was 5.24 cm. The p90 hit the 15 cm search cap, and 28.5% of points lay beyond 15 cm. People moving in the scene dominate the tail. The chain places the cloud in the laser frame, but this sequence says nothing about accuracy.
+
+## Results
+
+The static and placed-box runs, with the gates applied, are in [bonn-run.md](bonn-run.md). The static run fails the median and p90 gates, and the point-to-point gate is blocked.
