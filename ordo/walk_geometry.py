@@ -149,7 +149,7 @@ class ScaleFreeFloor:
 
     Thresholds are relative to the median camera-to-floor distance, so the
     fit needs no metric scale. `status` is "supported" only if a plane below
-    every camera with enough inliers was found within 30° of declared up.
+    every camera holding at least 1% of points was found within 30° of declared up.
     """
 
     status: Literal["supported", "unsupported"]
@@ -236,8 +236,11 @@ def fit_scale_free_floor(
     reasons: list[str] = []
     if cam_heights.min() <= 0:
         reasons.append("a camera lies on or below the plane")
-    if fraction < 0.03:
-        reasons.append("fewer than 3% of points on the plane")
+    # 1%, not ordo.floor's 3%: shelving dominates a supermarket stereo cloud and
+    # the plain floor is low-texture, so SGBM returns few floor pixels (a 60-frame
+    # GS trial put 1.4% of points on a plane 3 degrees from declared up).
+    if fraction < 0.01:
+        reasons.append("fewer than 1% of points on the plane")
     return ScaleFreeFloor(
         status="unsupported" if reasons else "supported",
         normal=(float(refined[0]), float(refined[1]), float(refined[2])),

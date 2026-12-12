@@ -44,6 +44,11 @@ def add_sfm_arguments(sfm: argparse.ArgumentParser) -> None:
     sfm.add_argument("--dense-stride", type=int, default=2)
     sfm.add_argument("--min-disparity-px", type=float, default=3.0)
     sfm.add_argument("--write-blurred-frames", action="store_true")
+    sfm.add_argument(
+        "--no-rig-refine",
+        action="store_true",
+        help="skip the rig-constrained bundle adjustment (one extra global BA)",
+    )
 
 
 def parse_known_length(text: str) -> KnownLength:
@@ -88,6 +93,7 @@ def run_sfm_command(args: argparse.Namespace) -> int:
             dense_stride=int(args.dense_stride),
             min_disparity_px=float(args.min_disparity_px),
             write_blurred_frames=bool(args.write_blurred_frames),
+            rig_refine=not bool(args.no_rig_refine),
         )
         report = run_sfm(walks, output=Path(args.output), options=options)
     except (ValueError, SfmError, VideoError, RedactionError, OSError) as exc:
