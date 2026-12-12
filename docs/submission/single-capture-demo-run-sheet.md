@@ -5,7 +5,7 @@
 ## Before recording
 
 - Use the authorized local copy of the single development capture and any locally generated cloud/report. The real output described here is an **uncoloured sample cloud reconstructed using recorded metric poses**. Its source poses/units are not an independent scale check. **Attempt 2 was inconclusive; the cloud is not yet an accepted artifact.** Say so before showing it; do not imply the inconclusive report validates alignment or scale.
-- Keep the committed `dataset/example/scene.json` separate: it is a **synthetic clickable-object fixture**, not an object annotation of the real capture and not evidence for the cloud. It contains no real image evidence.
+- Keep the committed `dataset/example/scene.json` separate: it is a **synthetic manifest fixture with zero objects**, not an object annotation of the real capture and not evidence for the cloud. The viewer startup demo is separate and has a synthetic clickable marker; if shown, label it synthetic too. Neither is real capture evidence.
 - Confirm no private paths, credentials, raw frame thumbnails, or identifying metadata are visible in terminals, reports, or desktop notifications. Show the actual failure/status rather than silently substituting a success-shaped result.
 
 ## Timed sequence and narration
@@ -14,7 +14,7 @@
 
 **0:40–1:35 — Show the real sample attempt (only if safely available).** Show the locally generated uncoloured cloud and its associated status/report, not the private source recording. Explain that the computation used recorded metric poses, but attempt 2 is inconclusive and the cloud is not accepted. Do not state a successful alignment, measured accuracy, validated metric scale, or RGB correspondence. If the rebuild is absent or has not passed, show the recorded attempt-2 inconclusive status and explain that no accepted geometry artifact is available; do not improvise a replacement cloud or claim a fresh rebuild passed.
 
-**1:35–2:25 — Show the separate synthetic fixture.** Load `dataset/example/scene.json` in the local viewer if available. Point out that its path is illustrative and it has zero objects; it demonstrates manifest compatibility only. If demonstrating click/evidence UI, use only an explicitly synthetic demo/fixture and label its marker/evidence synthetic. Do not associate it with the sample cloud or present it as a real observation.
+**1:35–2:25 — Show the separate synthetic fixture.** Load `dataset/example/scene.json` in the local viewer if available. Point out that its path is illustrative and it has zero objects; it demonstrates manifest compatibility only. For clickable interaction, use the viewer's separate startup demo, whose marker/evidence are synthetic; do not imply the committed fixture contains that marker. Do not associate either synthetic example with the sample cloud or present either as a real observation.
 
 **2:25–3:25 — Reproducibility checks.** Run the commands below from the repository root. Identify that schema validation uses the installed `jsonschema` package; the scene loader and unit tests use Python stdlib. Report actual output/exit status. These validate the committed synthetic manifest contract and path guards, not reconstruction quality or private capture contents.
 
@@ -30,7 +30,7 @@ python3 -W error -m unittest discover -s dataset -v
 python3 dataset/verify.py dataset/example/scene.json
 ```
 
-Expected outcomes are schema and example valid, tests passing (including relative traversal and symlink escape rejection), and a valid-scene CLI line. If a command fails or the dependency is missing, report that failure; do not imply validation occurred. These commands do not run the reconstruction, accept the cloud, or verify the browser viewer.
+Expected outcomes are schema and example valid, tests passing (including relative traversal and symlink escape rejection), and a valid-scene CLI line. If a command fails or the dependency is missing, report that failure; do not imply validation occurred. These commands do not run the reconstruction, accept the cloud, or verify the browser viewer. The viewer accepts `up_axis` but does not convert axes; path and position coordinates are used as given. `load_scene` eagerly reads, decodes, validates, and materializes the full manifest as tuples; it does not open referenced image files.
 
 ## Must remain marked unavailable
 

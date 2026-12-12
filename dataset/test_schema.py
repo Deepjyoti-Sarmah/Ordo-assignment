@@ -22,6 +22,11 @@ class SceneSchemaTests(unittest.TestCase):
         manifest = {"version": 1, "title": "fixture", "up_axis": "z", "path_m": [[0, 0, 0]], "objects": [{"id": "id", "label": "label", "position_m": [0, 0, 0], "evidence": [{"frame_id": 2, "caption": "proof"}]}]}
         Draft202012Validator(schema).validate(manifest)
 
+    def test_integer_valued_float_frame_id_is_valid_json_schema_integer(self) -> None:
+        schema = json.loads((ROOT / "schema/scene-v1.schema.json").read_text(encoding="utf-8"))
+        manifest = {"version": 1, "title": "fixture", "up_axis": "z", "objects": [{"id": "id", "label": "label", "position_m": [0, 0, 0], "evidence": [{"frame_id": 2.0}]}]}
+        Draft202012Validator(schema).validate(manifest)
+
     def test_invalid_axis_is_rejected(self) -> None:
         schema = json.loads((ROOT / "schema/scene-v1.schema.json").read_text(encoding="utf-8"))
         with self.assertRaises(Exception):
