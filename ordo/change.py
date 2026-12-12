@@ -147,6 +147,13 @@ def detect_changes(
     t = THRESHOLDS
     if scale_unknown and (capture1 is not None or capture2 is not None):
         raise ChangeInputError("per-frame depth is metric; not usable with SfM units")
+    if scale_unknown and not common_frame:
+        # One nominal scale is derived from walk 1 and applied to both walks,
+        # which is only valid when both share one SfM model (and so one scale).
+        raise ChangeInputError(
+            "--scale-unknown needs --common-frame: separate SfM models have "
+            "different scales and registration is rigid"
+        )
     map1, map2 = read_walk_map(walk1), read_walk_map(walk2)
     inventory1 = read_inventory(objects1) if objects1 is not None else ()
     inventory2 = read_inventory(objects2) if objects2 is not None else ()

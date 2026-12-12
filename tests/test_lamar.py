@@ -180,6 +180,8 @@ class ConvertTests(TestCase):
             )
             self.assertEqual(provenance["license"], "CC BY-SA 4.0")
             self.assertEqual(provenance["session_id"], "hl_test")
+            size = json.loads((out / "calibration_size.json").read_text())
+            self.assertEqual(size, {"width": 16, "height": 12})
             with (out / "frames.csv").open(newline="") as stream:
                 frames = list(csv.DictReader(stream))
             self.assertEqual([f["pose"] for f in frames][1][:7], "missing")

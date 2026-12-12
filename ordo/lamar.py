@@ -35,7 +35,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
-from ordo.capture import CameraIntrinsics
+from ordo.capture import CALIBRATION_SIZE_FILE, CameraIntrinsics
 
 type TimestampUs = int
 type SensorId = str
@@ -571,6 +571,12 @@ def convert_session(
         output / "camera_matrix.csv",
         None,
         [[f"{k.fx}", "0", f"{k.cx}"], ["0", f"{k.fy}", f"{k.cy}"], ["0", "0", "1"]],
+    )
+    # K is in the tracking camera's raster; without this every reader would
+    # assume Stray Scanner's 1920x1440 domain.
+    (output / CALIBRATION_SIZE_FILE).write_text(
+        json.dumps({"width": camera.width, "height": camera.height}) + "\n",
+        encoding="utf-8",
     )
     imu_rows = _write_imu(session_dir / "imu.txt", output / "imu.csv")
     _encode_video([r.path for r in kept], output / "rgb.mp4", fps=options.fps)

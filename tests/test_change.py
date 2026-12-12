@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from ordo.change import ChangeInputError, detect_changes
 from ordo.visibility import VisibilityModel
 from ordo.walk_outputs import (
     CameraFrame,
@@ -430,6 +431,24 @@ class AdapterTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(WalkOutputError, "centroid"):
                 read_inventory(root)
+
+
+class ScaleUnknownGuardTest(unittest.TestCase):
+    def test_scale_unknown_requires_common_frame(self) -> None:
+        # Walk 1's nominal scale would be applied to a walk from another SfM
+        # model; reject before any input is read.
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            with self.assertRaisesRegex(ChangeInputError, "--common-frame"):
+                detect_changes(
+                    walk1=root / "absent1",
+                    objects1=None,
+                    walk2=root / "absent2",
+                    objects2=None,
+                    output=root / "out",
+                    scale_unknown=True,
+                )
+            self.assertFalse((root / "out").exists())
 
 
 if __name__ == "__main__":
