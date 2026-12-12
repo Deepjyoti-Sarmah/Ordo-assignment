@@ -323,7 +323,7 @@ class SyntheticChangeTest(unittest.TestCase):
         self.assertAlmostEqual(displacement, 80.0, delta=3.0)
 
     def test_static_objects_unchanged(self) -> None:
-        for instance_id in ("cabinet-1", "table-1", "shelf-1"):
+        for instance_id in ("cabinet-1", "table-1"):
             self.assertEqual(
                 self._status(instance_id)["status"], "unchanged", instance_id
             )
@@ -509,6 +509,130 @@ class AdapterTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(WalkOutputError, "centroid"):
                 read_inventory(root)
+
+
+class StructuralChangeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        poses = [
+            _camera((x, 1.4, z), heading)
+            for x in (1.5, 3.0, 4.5)
+            for z in (1.3, 3.7)
+            for heading in range(0, 360, 45)
+        ]
+        # Use identical clouds to isolate centroid jitter from registration error.
+        self.walk1, self.objects1 = self._write_fixture("walk1", poses)
+        self.walk2, self.objects2 = self._write_fixture("walk2", poses)
+
+    def _write_fixture(
+        self, name: str, poses: list[NDArray[np.float64]]
+    ) -> tuple[Path, Path]:
+        return _write_walk(
+            self.root,
+            name,
+            poses=poses,
+            boxes={},
+            classes={},
+            world_from_true=np.eye(4),
+            rng=np.random.default_rng(23),
+        )
+
+    def _inventories(self, *, matches: int) -> None:
+        anchors = [
+            ("shelf section", 0.05),
+            ("shelf section", 0.10),
+            ("shelf", 0.15),
+            ("fridge/freezer", 0.20),
+            ("fridge", 0.30),
+        ][:matches]
+        for revisit, directory in enumerate((self.objects1, self.objects2)):
+            instances = [
+                {
+                    "id": f"item-{i}",
+                    "label": label,
+                    "centroid": [i + revisit * shift, 0.4, 2.0],
+                }
+                for i, (label, shift) in enumerate(
+                    [*anchors, ("basket", 1.0), ("cart", 0.5)]
+                )
+            ]
+            # A structural instance present in just one inventory is not a change.
+            instances.append(
+                {
+                    "id": f"solo-{revisit}",
+                    "label": "shelf",
+                    "centroid": [0, 0.4, 2.0 + 4 * revisit],
+                }
+            )
+            (directory / "inventory.json").write_text(json.dumps(instances))
+
+    def _detect(self) -> dict[str, object]:
+        return detect_changes(
+            walk1=self.walk1,
+            walk2=self.walk2,
+            objects1=self.objects1,
+            objects2=self.objects2,
+            output=self.root / "out",
+            common_frame=True,
+        )
+
+    def test_structural_jitter_sets_the_measured_move_threshold(self) -> None:
+        self._inventories(matches=5)
+        report = self._detect()
+        objects = json.loads((self.root / "out" / "change_report.json").read_text())[
+            "objects"
+        ]
+        self.assertEqual(
+            {c["class_name"]: (c["status"], c["threshold_cm"]) for c in objects},
+            {"basket": ("moved", 78.0), "cart": ("unchanged", 78.0)},
+        )
+        noise = report["objects_noise"]
+        assert isinstance(noise, dict)
+        for key, value in {
+            "count": 5,
+            "median_cm": 15.0,
+            "p90_cm": 26.0,
+            "threshold_source": "measured",
+        }.items():
+            self.assertEqual(noise[key], value)
+
+    def test_four_anchors_leave_the_baseline_threshold_in_place(self) -> None:
+        self._inventories(matches=4)
+        report = self._detect()
+        self.assertEqual(report["summary"], {"moved": 2})
+        noise = report["objects_noise"]
+        assert isinstance(noise, dict)
+        self.assertEqual(noise["count"], 4)
+        self.assertEqual(noise["threshold_source"], "baseline")
+        self.assertEqual(noise["move_threshold_cm"], 15.0)
+        self.assertEqual(
+            noise["reason"],
+            "fewer than 5 structural matches; baseline threshold retained",
+        )
+
+    def test_custom_anchor_labels_replace_the_defaults(self) -> None:
+        self._inventories(matches=5)
+        report = detect_changes(
+            walk1=self.walk1,
+            walk2=self.walk2,
+            objects1=self.objects1,
+            objects2=self.objects2,
+            output=self.root / "out",
+            common_frame=True,
+            structural_classes=frozenset({" CART "}),
+        )
+        objects = json.loads((self.root / "out" / "change_report.json").read_text())[
+            "objects"
+        ]
+        classes = {c["class_name"] for c in objects}
+        self.assertIn("fridge", classes)
+        self.assertNotIn("cart", classes)
+        noise = report["objects_noise"]
+        assert isinstance(noise, dict)
+        self.assertEqual(noise["count"], 1)
+        self.assertEqual(noise["p90_cm"], 50.0)
 
 
 class ScaleUnknownGuardTest(unittest.TestCase):

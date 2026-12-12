@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from ordo.bonn import BonnError, convert_bonn
 from ordo.capture import CaptureError
-from ordo.change import ChangeInputError, detect_changes
+from ordo.change import DEFAULT_STRUCTURAL_CLASSES, ChangeInputError, detect_changes
 from ordo.depth_estimation import SCALE_MODES, ScaleMode, estimate_capture_depth
 from ordo.depth_model import MODEL_CHOICES, DepthModelError, load_depth_anything
 from ordo.lamar import ConvertOptions, LamarError, convert_session
@@ -114,6 +114,11 @@ def main() -> int:
         "--scale-unknown",
         action="store_true",
         help="map units are not metres; use a nominal chest-height scale",
+    )
+    change.add_argument(
+        "--structural-classes",
+        default=",".join(sorted(DEFAULT_STRUCTURAL_CLASSES)),
+        help="comma-separated anchor classes replacing the defaults (%(default)s); empty disables",
     )
     objects = commands.add_parser(
         "objects",
@@ -457,6 +462,8 @@ def _change(args: argparse.Namespace) -> int:
     assert walk1 is not None and walk2 is not None and output is not None
     if (paths["objects1"] is None) != (paths["objects2"] is None):
         raise SystemExit("change: give both --objects1 and --objects2, or neither")
+    structural_classes: object = args.structural_classes
+    assert isinstance(structural_classes, str)
     try:
         report = detect_changes(
             walk1=walk1,
@@ -468,6 +475,7 @@ def _change(args: argparse.Namespace) -> int:
             scale_unknown=bool(args.scale_unknown),
             capture1=_optional_path(args.capture1),
             capture2=_optional_path(args.capture2),
+            structural_classes=frozenset(structural_classes.split(",")),
         )
     except (WalkOutputError, ChangeInputError, OSError) as exc:
         print(f"change: {exc}", file=sys.stderr)
