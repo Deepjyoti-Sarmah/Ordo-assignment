@@ -24,7 +24,8 @@ All commands run as `uv run --locked python -m ordo <command>`. Outputs go where
 | Command | Input | Output |
 |---|---|---|
 | `map` | a capture in Stray Scanner layout (RGB video, depth PNGs, poses, intrinsics) | `cloud.ply`, `topdown.png`, `trajectory.csv`, `ledger.json` (per-frame pose and pairing evidence), `report.json` (floor fit, coverage, timings) |
-| `objects` | the same capture | `inventory.json` and blurred evidence crops for each object instance |
+| `sfm` | Ordo's fisheye videos (mono or side-by-side stereo) | one joint SfM model; per walk the same files as `map`, plus person-blurred frames |
+| `objects` | a capture, or an `sfm` walk with `--walk` | `inventory.json` and blurred evidence crops for each object instance |
 | `change` | two `map` outputs, optionally with their inventories and captures | `change_report.json` and `change_report.md` (registration residuals, and each change marked added, missing, moved, transient or not observed) |
 | `reconstruct` | the Stray Scanner sample | three-view cloud plus the cross-view consistency gate |
 | `convert-bonn` | a Bonn RGB-D sequence (TUM format) | a capture `map` can read |
@@ -58,7 +59,21 @@ Thresholds are fixed in code. The noise threshold comes from a static control, r
 
 **Head-worn walk (LaMAR).** See [docs/capture/lamar.md](docs/capture/lamar.md).
 
-**Ordo supermarket walks.** `[PENDING: SfM commands and outputs]`
+**Ordo supermarket walks (Part A).** The videos are private, so place them under `data/raw/ordo/` yourself. Then build one joint fisheye SfM model of all three walks. On a 12-thread laptop CPU this takes about 5 hours, most of it mapping:
+
+```sh
+uv run --locked python -m ordo sfm \
+  --video data/raw/ordo/Mono.mp4        --layout mono --name mono \
+  --video "data/raw/ordo/Stereo GS.mp4" --layout sbs  --name stereo_gs \
+  --video "data/raw/ordo/Stereo RS.mp4" --layout sbs  --name stereo_rs \
+  --vocab-tree data/external/models/vocab_tree_faiss_flickr100K_words32K.bin \
+  --person-model data/external/models/yolox_s.onnx \
+  --write-blurred-frames --output out/ordo
+uv run --locked python -m ordo objects --walk out/ordo/mono --output out/ordo/objects-mono \
+  --vocabulary store --image-size 640 --stride 2 --min-score 0.3
+```
+
+Each walk directory gets the same files as `map`, in SfM units with +Z up and the floor at z = 0. Scale stays unknown until the stereo baseline is passed with `--baseline-m`. Model sources, hashes and full results are in [docs/capture/ordo-walk-sfm.md](docs/capture/ordo-walk-sfm.md).
 
 ## Viewer
 
