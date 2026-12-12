@@ -50,6 +50,8 @@ class DepthObservation:
     depth_m: NDArray[np.float64]
     intrinsics: CameraIntrinsics
     camera_to_world: CameraToWorld
+    # Odometry clock seconds; None only for records built without a pose CSV.
+    timestamp_s: float | None = None
 
 
 class CaptureError(ValueError):
@@ -66,7 +68,7 @@ def read_capture(directory: Path) -> Iterator[DepthObservation]:
     """
     calibration = _read_calibration(directory / "camera_matrix.csv")
     pose_path = directory / "odometry.csv"
-    poses = _read_poses(pose_path)
+    poses, timestamps = _read_poses(pose_path)
     depth_path = directory / "depth"
     try:
         images = sorted(
@@ -113,6 +115,7 @@ def read_capture(directory: Path) -> Iterator[DepthObservation]:
                 cy=calibration.cy * sy,
             ),
             camera_to_world=pose,
+            timestamp_s=timestamps[frame_id],
         )
 
 
@@ -145,9 +148,12 @@ def _frame_id(value: str, *, context: str) -> FrameId:
     return value
 
 
-def _read_poses(path: Path) -> dict[FrameId, CameraToWorld]:
+def _read_poses(
+    path: Path,
+) -> tuple[dict[FrameId, CameraToWorld], dict[FrameId, float]]:
     context = str(path)
     poses: dict[FrameId, CameraToWorld] = {}
+    timestamps: dict[FrameId, float] = {}
     try:
         with path.open(newline="", encoding="utf-8") as stream:
             reader = csv.reader(stream, skipinitialspace=True, strict=True)
@@ -178,6 +184,7 @@ def _read_poses(path: Path) -> dict[FrameId, CameraToWorld]:
                     raise ValueError("expected a unit quaternion (qx,qy,qz,qw)")
                 # Remove export rounding, not a rotation fit.
                 a, b, c, d = qx / length, qy / length, qz / length, qw / length
+                timestamps[frame_id] = timestamp
                 poses[frame_id] = CameraToWorld(
                     rotation=(
                         (
@@ -204,7 +211,7 @@ def _read_poses(path: Path) -> dict[FrameId, CameraToWorld]:
         raise CaptureError(f"{context}: {exc}") from exc
     if not poses:
         raise CaptureError(f"{path}: no pose records")
-    return poses
+    return poses, timestamps
 
 
 def _read_depth(path: Path, *, frame_id: FrameId) -> NDArray[np.float64]:
