@@ -8,7 +8,7 @@ Every number here was produced in this repository; methods and full tables are i
 
 **Monocular phone video broke.** COLMAP registered 14 of 47 sampled frames on my best phone clip and 2 on each of the other three. Short baselines at walking pace, turns that rotate without translating, motion blur and blank walls starved it.
 
-**Ordo's walks worked as one joint SfM model.** Fisheye COLMAP on frames sampled at 3 Hz registered all 2,173 images from the three walks into one model at 1.17 px mean reprojection error, so the walks share one frame. With each stereo pair held to one left-to-right pose, the global-shutter pair fuses 3.56 M dense points. The map has no metric scale until Ordo gives the stereo baseline (`--baseline-m` rescales it in 17 minutes). Loop drift is unmeasured: no walk provably returns to its start. ([Ordo walks](../capture/ordo-walk-sfm.md))
+**Ordo's walks worked as one joint SfM model.** Fisheye COLMAP on frames sampled at 3 Hz registered all 2,173 images from the three walks into one model at 1.17 px mean reprojection error, so the walks share one frame. With each stereo pair held to one left-to-right pose, the global-shutter pair fuses 3.56 M dense points. Without the stereo baseline the scale is estimated, not measured: camera height, both rig baselines, shelf height and aisle width agree (χ² p = 0.33) on 1.78 m per map unit, 95% 1.54–2.05. Walking speed disagreed (0.6 m/s implied) and was dropped as an outlier by a pull rule. The real baseline replaces all of this in 17 minutes (`--baseline-m`); the estimate predicts 8–11 cm for the global-shutter pair. Elsewhere "nominal" lengths use a 1.4 m camera height (2.0 m/unit), inside that interval. ([scale](../validation/scale.md)) Loop drift is unmeasured: no walk provably returns to its start. ([Ordo walks](../capture/ordo-walk-sfm.md))
 
 **Sensor depth with VIO poses worked.** On the LiDAR walk, depth through ARKit poses fuses 1.49 M points at 1 cm in 19 s on a laptop CPU; a wall matches across frames to 0.77 cm p90. ([dense map](../validation/dense-map.md))
 
@@ -55,4 +55,4 @@ About 7 M keyframes a week is roughly 40 GPU-hours of detection at 20 ms each. H
 
 ## Limitations
 
-Metric accuracy is verified only on public data, against a laser scan rather than a tape. Ordo's map has no scale yet, and change detection gave no usable result on it. Person blur in map clouds is opt-in (`--blur-people`). No blurred output, detection or change has had independent human review.
+Metric accuracy is verified only on public data, against a laser scan rather than a tape. Ordo's map scale is estimated from priors, not measured, and change detection gave no usable result on it. Person blur in map clouds is opt-in (`--blur-people`). No blurred output, detection or change has had independent human review.
