@@ -1,0 +1,2 @@
+# Tested wheel/runtime target: CPython 3.12, CPU-only.
+pycolmap==3.11.1

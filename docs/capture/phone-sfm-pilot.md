@@ -1,12 +1,18 @@
 # Ordinary-phone RGB SfM pilot
 
-Run locally; the input video and generated frames/database/models stay in the output directory and must not be committed or uploaded. No geometry package is required. Requires `ffmpeg` and `ffprobe`; COLMAP CPU executable is optional for sampling, required for reconstruction. Example:
+One local CPU command after setup. Do not run this on user footage without explicit orchestration approval; this ticket uses generated fixtures only. Outputs and input video remain local and must not be committed or uploaded.
 
 ```sh
-python3 scripts/phone/sfm_pilot.py /private/path/walk.mp4 --output /private/path/sfm-run --interval 1.0 --max-frames 120
+python3.12 -m venv .venv-phone
+.venv-phone/bin/python -m pip install -r scripts/phone/requirements.txt
+python scripts/phone/sfm_pilot.py /private/path/generated-walk.mp4 --output /private/path/sfm-run
 ```
 
-Frames use a fixed source-time sampling grid; `frames.json` records each exact requested source time and filenames encode it. COLMAP uses CPU SIFT and exhaustive matching, then writes its sparse model, `sparse.ply`, text camera/image poses, and `registration.json` counts. Registration of fewer than two images is rejected. Camera translations and cloud coordinates are **unscaled arbitrary SfM units**; only apply metric scale after measuring a known length. Repeated/poorly textured imagery, motion blur, rolling shutter, or changing exposure can prevent registration. This pilot has not been validated on final walk footage. COLMAP options and output formats may vary by version. Keep runs small on memory-limited machines.
+Requires CPython 3.12, `ffmpeg`/`ffprobe`, and the pinned CPU pycolmap wheel (`pycolmap==3.11.1`). No native COLMAP executable, GPU, privileged install, or separate reconstruction command is used. `--interval` defaults to 1 second; `--max-frames` defaults to 120 and is capped there. The destination must be empty (or absent) and must not contain the source video. Failures identify the stage and never claim success without a registered model and nonempty PLY.
+
+The run writes sampled images and `frames.json` with requested source timestamps, a pycolmap database and sparse models, `model.txt` with camera/image pose exports, `sparse.ply`, and `registration.json` with selected-model registered image names/times and total frame sample times. Coordinates and translations are unscaled arbitrary SfM units; COLMAP image poses are world-to-camera quaternion and translation. Keep all run data private.
+
+Textured views with translational parallax are required. Rotation-only footage, blur, repeated/poor texture, rolling shutter, or exposure changes can prevent registration. The synthetic textured-parallax acceptance fixture must register multiple frames; actual user footage is explicitly not run in this ticket.
 
 ## Final walk capture protocol
 
