@@ -88,6 +88,47 @@ class PhonePreviewTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 2)
                 self.assertFalse(out.exists())
 
+    def test_timestamp_exact_type_and_huge_numbers(self) -> None:
+        for frame_time, registration_time in [(2**53, 2**53 + 1), (10**400, 10**400)]:
+            with self.subTest(frame_time=str(frame_time)[:20]), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_minimal_run(root)
+                (root / "frames.json").write_text(json.dumps([{"image":"one.jpg", "source_time_seconds":frame_time}]))
+                (root / "registration.json").write_text(json.dumps({"model_coverage":[{"image":"one.jpg", "source_time_seconds":registration_time}]}))
+                out = root.parent / f"{root.name}-bad-time.ply"
+                run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2)
+                self.assertFalse(out.exists())
+
+    def test_point_rows_validate_fields_and_preserve_source_context(self) -> None:
+        cases = ["0 1 2 3 1 2 3 0.1 1 2", "1 1 2 3 1 2 3 -1 1 2", "1 1 2 3 1 2 3 0.1 -1 2"]
+        for point in cases:
+            with self.subTest(point=point), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_minimal_run(root)
+                (root / "model.txt/points3D.txt").write_text(point + "\\n")
+                out = root.parent / f"{root.name}-bad-point.ply"
+                run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out), "--points"], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2)
+                self.assertIn("points3D.txt:1", run.stderr)
+                self.assertFalse(out.exists())
+
+    def test_unignored_output_through_symlink_parent_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as temp:
+            base = Path(temp)
+            root = base / "run"
+            root.mkdir()
+            self._write_minimal_run(root)
+            alias = base / "alias"
+            destination = base / "destination"
+            destination.mkdir()
+            alias.symlink_to(destination, target_is_directory=True)
+            out = alias / "new.ply"
+            run = subprocess.run([sys.executable, str(SCRIPT), str(root), "--output", str(out)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("unignored Git output path", run.stderr)
+            self.assertFalse((destination / "new.ply").exists())
+
     def test_mismatched_manifest_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

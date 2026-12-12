@@ -20,18 +20,30 @@ def valid_name(name: str) -> bool:
     return bool(name) and name not in {".", ".."} and Path(name).name == name and "\\" not in name
 
 
-def read_frames(path: Path) -> dict[str, float]:
+def read_timestamp(value: object, *, path: Path, field: str) -> int | float:
+    try:
+        finite = math.isfinite(value) if isinstance(value, float) else isinstance(value, int) and math.isfinite(float(value))
+    except OverflowError:
+        finite = False
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not finite or value < 0:
+        raise ValueError(f"{path}: invalid {field}; expected a finite nonnegative number")
+    return value
+
+
+def read_frames(path: Path) -> dict[str, int | float]:
     value = load_json(path)
     if not isinstance(value, list):
         raise ValueError(f"{path}: expected a list of frame records")
     frames: dict[str, float] = {}
-    for record in value:
-        if not isinstance(record, dict) or not isinstance(record.get("image"), str):
-            raise ValueError(f"{path}: invalid frame record")
-        name, time = record["image"], record.get("source_time_seconds")
-        if not valid_name(name) or name in frames or not isinstance(time, (int, float)) or isinstance(time, bool) or not math.isfinite(time) or time < 0:
-            raise ValueError(f"{path}: duplicate image or invalid source time for {name}")
-        frames[name] = float(time)
+    for row, record in enumerate(value, 1):
+        if not isinstance(record, dict):
+            raise ValueError(f"{path}: row {row}: expected frame record")
+        name = record.get("image")
+        if not isinstance(name, str) or not valid_name(name):
+            raise ValueError(f"{path}: row {row}: invalid image name")
+        if name in frames:
+            raise ValueError(f"{path}: row {row}: duplicate image {name!r}")
+        frames[name] = read_timestamp(record.get("source_time_seconds"), path=path, field=f"row {row} source_time_seconds")
     return frames
 
 
@@ -79,12 +91,13 @@ def read_poses(path: Path) -> list[tuple[int, str, tuple[float, float, float]]]:
 
 
 def read_points(path: Path) -> list[tuple[float, float, float, int, int, int]]:
-    points = []
+    points: list[tuple[float, float, float, int, int, int]] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        stream = path.open(encoding="utf-8")
     except OSError as error:
         raise ValueError(f"cannot read points {path}: {error}") from error
-    for line_no, line in enumerate(lines, 1):
+    with stream:
+      for line_no, line in enumerate(stream, 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -92,9 +105,16 @@ def read_points(path: Path) -> list[tuple[float, float, float, int, int, int]]:
         if len(fields) < 8 or (len(fields) - 8) % 2:
             raise ValueError(f"{path}:{line_no}: malformed point/track row")
         try:
-            x,y,z = map(float, fields[1:4]); r,g,b = map(int, fields[4:7])
+            point_id = int(fields[0])
+            x,y,z = map(float, fields[1:4]); error = float(fields[7])
+            r,g,b = map(int, fields[4:7])
+            track = [int(value) for value in fields[8:]]
         except ValueError as error:
-            raise ValueError(f"{path}:{line_no}: malformed point") from error
+            raise ValueError(f"{path}:{line_no}: malformed point ID, coordinates, reprojection error, color, or track") from error
+        if point_id <= 0 or not math.isfinite(error) or error < 0:
+            raise ValueError(f"{path}:{line_no}: invalid point ID or reprojection error")
+        if any(value < 0 for value in track):
+            raise ValueError(f"{path}:{line_no}: track image IDs and point2D indices must be nonnegative")
         if not all(math.isfinite(v) and abs(v) <= 3.402823466e38 for v in (x,y,z)) or any(c < 0 or c > 255 for c in (r,g,b)):
             raise ValueError(f"{path}:{line_no}: invalid point coordinates/color")
         if len(points) >= 100_000:
@@ -119,12 +139,14 @@ def main() -> int:
         if len(reg["model_coverage"]) > len(frames):
             raise ValueError("registration manifest has more rows than frames.json")
         for row in reg["model_coverage"]:
-            if not isinstance(row, dict) or not isinstance(row.get("image"), str) or not valid_name(row["image"]) or row["image"] in times:
-                raise ValueError("registration manifest has invalid or duplicate registered image")
-            t = row.get("source_time_seconds")
-            if not isinstance(t, (int,float)) or isinstance(t,bool) or not math.isfinite(t) or t < 0:
-                raise ValueError(f"invalid registered source time: {row['image']}")
-            times[row["image"]] = float(t)
+            if not isinstance(row, dict):
+                raise ValueError(f"{root}/registration.json: row {len(times) + 1}: expected object")
+            name = row.get("image")
+            if not isinstance(name, str) or not valid_name(name):
+                raise ValueError(f"{root}/registration.json: row {len(times) + 1}: invalid image name")
+            if name in times:
+                raise ValueError(f"{root}/registration.json: row {len(times) + 1}: duplicate image {name!r}")
+            times[name] = read_timestamp(row.get("source_time_seconds"), path=root / "registration.json", field=f"row {len(times) + 1} source_time_seconds")
         poses = read_poses(root / "model.txt" / "images.txt")
         if any(abs(value) > 3.402823466e38 for _, _, centre in poses for value in centre):
             raise ValueError("camera centre exceeds finite float32 PLY range")
@@ -133,22 +155,35 @@ def main() -> int:
             raise ValueError(f"registration names and COLMAP pose names differ: registration-only={sorted(set(times) - pose_names)}, pose-only={sorted(pose_names - set(times))}")
         if not set(times) <= frames.keys():
             raise ValueError(f"registered names absent from frames.json: {sorted(set(times) - frames.keys())}")
-        mismatched_times = sorted(name for name in times if times[name] != frames[name])
+        mismatched_times = sorted(name for name in times if type(times[name]) is not type(frames[name]) or times[name] != frames[name])
         if mismatched_times:
             raise ValueError(f"registered source times disagree with frames.json for: {mismatched_times}")
         poses.sort(key=lambda pose: (times[pose[1]], pose[0]))
         points = read_points(root / "model.txt" / "points3D.txt") if args.points else []
         vertices = [(centre, (255,80,35)) for _,_,centre in poses] + [((x,y,z),(r,g,b)) for x,y,z,r,g,b in points]
-        requested_output = args.output.expanduser()
+        requested_output = args.output.expanduser().absolute()
         output = requested_output.resolve()
         protected_paths = [root, root / "frames.json", root / "registration.json", root / "model.txt"]
         if any(output == protected or output.is_relative_to(protected) for protected in protected_paths):
             raise ValueError(f"output must be outside the input run: {output}")
+        # Resolve existing parent symlinks before consulting Git's ignore policy.
+        parent = requested_output.parent.resolve()
+        output = parent / requested_output.name
         if output.exists() or requested_output.is_symlink():
             raise ValueError(f"refusing to overwrite existing output: {requested_output}")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if output.is_symlink():
-            raise ValueError(f"refusing symlink output: {output}")
+        probe = parent
+        while not probe.exists():
+            probe = probe.parent
+        try:
+            import subprocess
+            check = subprocess.run(["git", "check-ignore", "-q", "--", str(output)], cwd=probe, check=False)
+            if check.returncode == 1:
+                raise ValueError(f"refusing unignored Git output path: {output}")
+        except OSError as error:
+            raise ValueError(f"cannot verify Git ignore status for output: {error}") from error
+        parent.mkdir(parents=True, exist_ok=True)
+        if output.exists():
+            raise ValueError(f"refusing to overwrite existing output: {output}")
         try:
             stream = output.open("x", encoding="ascii")
         except FileExistsError as error:
