@@ -75,8 +75,14 @@ def estimate_up(points_m: Points, camera_positions_m: Points) -> NDArray[np.floa
     Indoor surfaces are mostly floor, ceiling, tabletops and walls, so the
     normal scatter matrix has three dominant axes; gravity is the one along
     which the walked camera path varies least (cameras stay near chest
-    height). The sign points from the bulk of the cloud (floor) toward the
-    cameras. The axis is then refined from normals within 15 degrees of it.
+    height). The axis is refined from normals within 15 degrees of it.
+
+    Sign: ARKit and ARCore both define world +Y as up, so an axis within 30
+    degrees of +/-Y takes the sign with positive Y. Otherwise (an export in
+    some other convention) it points from the bulk of the cloud toward the
+    cameras; that fallback is wrong when ceilings dominate the cloud, as in
+    the public Stray Scanner sample. If the two walks get opposite signs, the
+    yaw search cannot align them and the registration gate fails visibly.
     """
     cloud = voxel_downsample(points_m, voxel_m=_ICP_VOXEL_M)
     if len(cloud) < 100 or len(camera_positions_m) < 2:
@@ -93,6 +99,8 @@ def estimate_up(points_m: Points, camera_positions_m: Points) -> NDArray[np.floa
         signed = near * np.sign(near @ up)[:, None]
         up = signed.mean(axis=0)
     up = up / np.linalg.norm(up)
+    if abs(up[1]) >= math.cos(math.radians(30)):
+        return up if up[1] > 0 else -up
     if np.median(camera_positions_m @ up) < np.median(cloud @ up):
         up = -up
     return up

@@ -14,6 +14,8 @@ uv run --locked --python 3.13 python -m ordo reconstruct \
 
 `cloud.ply` is binary little-endian, uncoloured XYZ in native world metres. The sample cloud exports three views; the reader still validates all depth/pose records. `report.json` counts exported valid/omitted pixels and lists the wall and feature measurements separately. Other legacy exports produce a cloud but do not have a geometry recipe. Keep the ZIP, extracted capture, and output local; do not attach them to public issues or CI artifacts.
 
+For the dense coloured map, pose ledger, RGB pairing evidence, floor fit and top-down plan, see [`ordo map`](validation/dense-map.md).
+
 ## Coordinates and evidence
 
 - The reader joins literal six-digit source IDs between `odometry.csv` and `depth/*.png`. The [legacy format](https://github.com/strayrobots/scanner/blob/e90e1a8f75041c516e9cfc1b5df3e048e1985cd3/docs/format.md) uses 16-bit grayscale axial depth in millimetres; zero means no usable depth. The shared matrix comes from the ARKit camera image domain. The sample's recorded image domain is 1920×1440 (confirmed from video stream dimensions, not the principal point). With matching field of view and integer-indexed pixels, multiply `(fx, cx)` by `depth_width / 1920` and `(fy, cy)` by `depth_height / 1440`. The pipeline does not open the RGB stream.

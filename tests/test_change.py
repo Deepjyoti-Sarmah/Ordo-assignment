@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,7 +42,9 @@ FX = FY = 44.6
 CX, CY = 32.0, 24.0
 
 
-def _transform(yaw_deg: float, translation: tuple[float, float, float]) -> NDArray[np.float64]:
+def _transform(
+    yaw_deg: float, translation: tuple[float, float, float]
+) -> NDArray[np.float64]:
     c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
     matrix = np.eye(4)
     matrix[:3, :3] = [[c, 0, s], [0, 1, 0], [-s, 0, c]]
@@ -49,10 +52,14 @@ def _transform(yaw_deg: float, translation: tuple[float, float, float]) -> NDArr
     return matrix
 
 
-def _camera(position: tuple[float, float, float], heading_deg: float) -> NDArray[np.float64]:
+def _camera(
+    position: tuple[float, float, float], heading_deg: float
+) -> NDArray[np.float64]:
     pitch = math.radians(-20)
     h = math.radians(heading_deg)
-    forward = np.array([math.cos(h) * math.cos(pitch), math.sin(pitch), math.sin(h) * math.cos(pitch)])
+    forward = np.array(
+        [math.cos(h) * math.cos(pitch), math.sin(pitch), math.sin(h) * math.cos(pitch)]
+    )
     right = np.cross(np.array([0.0, -1.0, 0.0]), forward)
     right /= np.linalg.norm(right)
     down = np.cross(forward, right)
@@ -67,7 +74,9 @@ def _render(
 ) -> tuple[NDArray[np.float64], dict[str, list[int]]]:
     """Ray-cast room interior plus boxes; return points and per-box seeing frames."""
     u, v = np.meshgrid(np.arange(WIDTH) + 0.5, np.arange(HEIGHT) + 0.5)
-    rays_cam = np.column_stack([(u.ravel() - CX) / FX, (v.ravel() - CY) / FY, np.ones(u.size)])
+    rays_cam = np.column_stack(
+        [(u.ravel() - CX) / FX, (v.ravel() - CY) / FY, np.ones(u.size)]
+    )
     clouds: list[NDArray[np.float64]] = []
     seen: dict[str, list[int]] = {name: [] for name in boxes}
     names = list(boxes)
@@ -94,8 +103,10 @@ def _render(
                 seen[name].append(index)
         depth = best[keep] * rays_cam[keep, 2]
         points = origin + directions[keep] * best[keep, None]
-        points += directions[keep] / np.linalg.norm(directions[keep], axis=1)[:, None] * rng.normal(
-            0, 0.003 * depth[:, None]
+        points += (
+            directions[keep]
+            / np.linalg.norm(directions[keep], axis=1)[:, None]
+            * rng.normal(0, 0.003 * depth[:, None])
         )
         clouds.append(points)
     return np.concatenate(clouds), seen
@@ -122,29 +133,50 @@ def _write_walk(
             "property float x\nproperty float y\nproperty float z\n"
             "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n".encode()
         )
-        table = np.zeros(len(points), dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("c", "u1", 3)])
+        table = np.zeros(
+            len(points),
+            dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("c", "u1", 3)],
+        )
         table["x"], table["y"], table["z"] = points.T
         stream.write(table.tobytes())
     frames = [
         {"frame_id": f"{i:06d}", "camera_to_world": (world_from_true @ pose).tolist()}
         for i, pose in enumerate(poses)
     ]
-    intrinsics = {"fx": FX, "fy": FY, "cx": CX, "cy": CY, "width": WIDTH, "height": HEIGHT}
-    (map_dir / "trajectory.json").write_text(json.dumps({"intrinsics": intrinsics, "frames": frames}))
+    intrinsics = {
+        "fx": FX,
+        "fy": FY,
+        "cx": CX,
+        "cy": CY,
+        "width": WIDTH,
+        "height": HEIGHT,
+    }
+    (map_dir / "trajectory.json").write_text(
+        json.dumps({"intrinsics": intrinsics, "frames": frames})
+    )
     instances: list[dict[str, object]] = []
     for instance_id, (low, high) in boxes.items():
         if not seen[instance_id]:
             continue  # a detector cannot report what the walk never saw
-        corners = np.array([low, high]) @ world_from_true[:3, :3].T + world_from_true[:3, 3]
-        centroid = (np.add(low, high) / 2) @ world_from_true[:3, :3].T + world_from_true[:3, 3]
+        corners = (
+            np.array([low, high]) @ world_from_true[:3, :3].T + world_from_true[:3, 3]
+        )
+        centroid = (np.add(low, high) / 2) @ world_from_true[
+            :3, :3
+        ].T + world_from_true[:3, 3]
         instances.append(
             {
                 "instance_id": instance_id,
                 "class": classes[instance_id],
                 "centroid_m": centroid.tolist(),
-                "aabb_m": {"min": corners.min(axis=0).tolist(), "max": corners.max(axis=0).tolist()},
+                "aabb_m": {
+                    "min": corners.min(axis=0).tolist(),
+                    "max": corners.max(axis=0).tolist(),
+                },
                 "frame_ids": [f"{i:06d}" for i in seen[instance_id][:5]],
-                "evidence_frames": [f"evidence/{instance_id}-{i:06d}.jpg" for i in seen[instance_id][:2]],
+                "evidence_frames": [
+                    f"evidence/{instance_id}-{i:06d}.jpg" for i in seen[instance_id][:2]
+                ],
             }
         )
     (objects_dir / "inventory.json").write_text(json.dumps({"instances": instances}))
@@ -152,7 +184,7 @@ def _write_walk(
 
 
 class SyntheticChangeTest(unittest.TestCase):
-    report: dict[str, object]
+    report: Any  # decoded JSON report under test; fields are asserted below
     temp: tempfile.TemporaryDirectory[str]
 
     @classmethod
@@ -230,22 +262,22 @@ class SyntheticChangeTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.temp.cleanup()
 
-    def _status(self, instance_id: str) -> dict[str, object]:
+    def _status(self, instance_id: str) -> Any:  # noqa: ANN401 -- decoded JSON
         objects = self.report["objects"]
-        assert isinstance(objects, list)
         for change in objects:
             for walk in ("walk1", "walk2"):
                 record = change[walk]
-                if isinstance(record, dict) and record["instance_id"] == instance_id:
+                if record is not None and record["instance_id"] == instance_id:
                     return change
         raise AssertionError(f"{instance_id} not in report")
 
     def test_recovers_known_rigid_transform(self) -> None:
         registration = self.report["registration"]
-        assert isinstance(registration, dict)
         recovered = np.array(registration["transform_walk2_to_walk1"])
         error = np.linalg.inv(self.true) @ recovered
-        angle = math.degrees(math.acos(np.clip((np.trace(error[:3, :3]) - 1) / 2, -1, 1)))
+        angle = math.degrees(
+            math.acos(np.clip((np.trace(error[:3, :3]) - 1) / 2, -1, 1))
+        )
         # 0.5 deg / 3 cm: ICP on 5 cm voxels with 3 mm/m synthetic depth noise.
         self.assertLess(angle, 0.5)
         self.assertLess(np.linalg.norm(recovered[:3, 3] - self.true[:3, 3]), 0.03)
@@ -266,12 +298,14 @@ class SyntheticChangeTest(unittest.TestCase):
 
     def test_static_objects_unchanged(self) -> None:
         for instance_id in ("cabinet-1", "table-1", "shelf-1"):
-            self.assertEqual(self._status(instance_id)["status"], "unchanged", instance_id)
+            self.assertEqual(
+                self._status(instance_id)["status"], "unchanged", instance_id
+            )
 
     def test_removed_bin_in_observed_region_is_missing(self) -> None:
         change = self._status("bin-1")
         self.assertEqual(change["status"], "missing")
-        self.assertGreaterEqual(len(change["observed_by_other_walk_frame_ids"]), 3)  # pyright: ignore[reportArgumentType]
+        self.assertGreaterEqual(len(change["observed_by_other_walk_frame_ids"]), 3)
 
     def test_unseen_chair_is_not_observed_not_missing(self) -> None:
         self.assertEqual(self._status("chair-1")["status"], "not_observed")
@@ -281,24 +315,25 @@ class SyntheticChangeTest(unittest.TestCase):
 
     def test_geometry_diff_finds_removed_bin_volume(self) -> None:
         geometry = self.report["geometry_changes"]
-        assert isinstance(geometry, dict)
         bin_centre = np.add(*BIN) / 2
         disappeared = [
             c for c in geometry["clusters"] if c["kind"] == "disappeared_since_walk1"
         ]
-        distances = [np.linalg.norm(np.array(c["centroid_m"]) - bin_centre) for c in disappeared]
+        distances = [
+            np.linalg.norm(np.array(c["centroid_m"]) - bin_centre) for c in disappeared
+        ]
         self.assertTrue(distances and min(distances) < 0.3, distances)
         chair_centre = np.add(*STATIC["chair-1"][1]) / 2
         for cluster in geometry["clusters"]:
-            self.assertGreater(np.linalg.norm(np.array(cluster["centroid_m"]) - chair_centre), 0.5)
+            self.assertGreater(
+                np.linalg.norm(np.array(cluster["centroid_m"]) - chair_centre), 0.5
+            )
 
     def test_report_records_frozen_thresholds_and_evidence(self) -> None:
         thresholds = self.report["thresholds"]
-        assert isinstance(thresholds, dict)
         self.assertEqual(thresholds["move_k"], 3.0)
         self.assertEqual(thresholds["min_move_cm"], 15.0)
         walk1 = self._status("box-1")["walk1"]
-        assert isinstance(walk1, dict)
         self.assertTrue(walk1["evidence_frames"][0].endswith(".jpg"))
         self.assertIn("## Registration", self.markdown)
 
@@ -320,16 +355,54 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(walk.frames[0].camera_to_world[:3, 3].tolist(), [1, 2, 3])
             self.assertTrue(walk.used_default_intrinsics)
             (root / "inventory.json").write_text(
-                json.dumps([{"id": 3, "label": "door", "centroid": [1, 2, 3], "frames": [12]}])
+                json.dumps(
+                    [{"id": 3, "label": "door", "centroid": [1, 2, 3], "frames": [12]}]
+                )
             )
             (instance,) = read_inventory(root)
             self.assertEqual((instance.instance_id, instance.class_name), ("3", "door"))
             self.assertEqual(instance.frame_ids, ("000012",))
 
+    def test_ordo_map_ledger_poses_take_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "cloud.ply").write_text(
+                "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
+                "property float y\nproperty float z\nend_header\n0 0 0\n"
+            )
+            # Position-only, as ordo map writes it: must not be used for poses.
+            (root / "trajectory.csv").write_text("frame_id,timestamp_s,x_m,y_m,z_m\n")
+            pose = [[0, 0, 1, 1.0], [0, 1, 0, 2.0], [-1, 0, 0, 3.0], [0, 0, 0, 1]]
+            k = {"fx": 10.0, "fy": 10.0, "cx": 4.0, "cy": 3.0}
+            (root / "ledger.json").write_text(
+                json.dumps(
+                    {
+                        "depth_size_px": [8, 6],
+                        "image_size_px": [80, 60],
+                        "frames": [
+                            {"frame_id": "000001", "pose": None},
+                            {
+                                "frame_id": "000002",
+                                "pose": {"camera_to_world": pose},
+                                "intrinsics_depth_px": k,
+                            },
+                        ],
+                    }
+                )
+            )
+            walk = read_walk_map(root)
+            (frame,) = walk.frames
+            self.assertEqual(frame.frame_id, "000002")
+            self.assertEqual(frame.camera_to_world.tolist(), pose)
+            self.assertEqual((frame.camera.width, frame.camera.height), (8, 6))
+            self.assertFalse(walk.used_default_intrinsics)
+
     def test_missing_centroid_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            (root / "inventory.json").write_text(json.dumps([{"id": "a", "class": "door"}]))
+            (root / "inventory.json").write_text(
+                json.dumps([{"id": "a", "class": "door"}])
+            )
             with self.assertRaisesRegex(WalkOutputError, "centroid"):
                 read_inventory(root)
 

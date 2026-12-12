@@ -33,6 +33,39 @@ class MeasureScaleCliTests(unittest.TestCase):
         self.assertIn("Check long: signed_error_cm=+0.000", result.stdout)
         self.assertIn("Drift: unmeasured", result.stdout)
 
+    def metric_fixture(self) -> list[str]:
+        return [
+            "--endpoint", "c,10,0,0", "--endpoint", "d,12,0,0",
+            "--endpoint", "e,20,0,0", "--endpoint", "f,22.4,0,0",
+            "--endpoint", "g,30,0,0", "--endpoint", "h,36.1,0,0",
+            "--metric",
+            "--check", "short,c,d,2", "--check", "mid,e,f,2.5", "--check", "long,g,h,6",
+            "--return-state", "unmeasured", "--return-reason", "not verified",
+        ]
+
+    def test_metric_map_checks_tape_without_fitting_scale(self) -> None:
+        result = self.run_cli(*self.metric_fixture())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Scale: 1.000000000 m/model-unit (metric map; no tape used for fit)", result.stdout)
+        self.assertIn("Check short: signed_error_cm=+0.000", result.stdout)
+        self.assertIn("Check mid: signed_error_cm=-10.000 absolute_error_cm=10.000", result.stdout)
+        self.assertIn("Check long: signed_error_cm=+10.000 absolute_error_cm=10.000", result.stdout)
+
+    def test_metric_and_fit_are_exclusive_and_one_is_required(self) -> None:
+        both = self.run_cli(*self.metric_fixture(), "--endpoint", "a,0,0,0", "--endpoint", "b,1,0,0", "--fit", "fit,a,b,1")
+        self.assertEqual(both.returncode, 2)
+        args = self.metric_fixture()
+        args.remove("--metric")
+        neither = self.run_cli(*args)
+        self.assertEqual(neither.returncode, 2)
+
+    def test_malformed_fit_reports_error_without_traceback(self) -> None:
+        args = self.fixture()
+        args[args.index("fit,a,b,4")] = "fit,a,b"
+        result = self.run_cli(*args)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_rejects_repeated_fit(self) -> None:
         args = self.fixture()
         args.extend(["--fit", "again,a,b,4"])

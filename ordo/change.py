@@ -99,9 +99,9 @@ class ObjectChange:
 def detect_changes(
     *,
     walk1: Path,
-    objects1: Path,
+    objects1: Path | None,
     walk2: Path,
-    objects2: Path,
+    objects2: Path | None,
     output: Path,
 ) -> dict[str, object]:
     """Write ``change_report.json`` and ``change_report.md``; return the report.
@@ -109,11 +109,13 @@ def detect_changes(
     Raises WalkOutputError for unreadable inputs, ChangeInputError when the
     clouds cannot be registered at all, and OSError for output failures. A
     registration that fails its gate is reported, not raised: every object
-    decision then becomes ``inconclusive``.
+    decision then becomes ``inconclusive``. With no objects dirs, only the
+    geometry-level change is evaluated and ``objects`` is empty.
     """
     t = THRESHOLDS
     map1, map2 = read_walk_map(walk1), read_walk_map(walk2)
-    inventory1, inventory2 = read_inventory(objects1), read_inventory(objects2)
+    inventory1 = read_inventory(objects1) if objects1 is not None else ()
+    inventory2 = read_inventory(objects2) if objects2 is not None else ()
     try:
         up1 = estimate_up(map1.points_m, _camera_positions(map1.frames))
         up2 = estimate_up(map2.points_m, _camera_positions(map2.frames))
@@ -141,8 +143,8 @@ def detect_changes(
         vis2=vis2,
         registration=registration,
         registration_ok=registration_ok,
-        objects1=objects1,
-        objects2=objects2,
+        objects1=objects1 or Path(),
+        objects2=objects2 or Path(),
     )
     clusters = _geometry_changes(
         map1.points_m,
@@ -159,7 +161,8 @@ def detect_changes(
             "walk1": up1.round(4).tolist(),
             "walk2": up2.round(4).tolist(),
             "method": "dominant surface-normal axis with least camera-path "
-            "variance, signed floor-to-camera; fitted per walk, not assumed",
+            "variance, fitted per walk; sign +Y if within 30 deg of the Y axis "
+            "(ARKit/ARCore convention), else floor-to-camera",
         }
     }
     report: dict[str, object] = {
@@ -167,9 +170,10 @@ def detect_changes(
         "frames": "positions are metres in walk 1 native world unless 'native'",
         "inputs": {
             "walk1_map": str(walk1),
-            "walk1_objects": str(objects1),
+            "walk1_objects": str(objects1) if objects1 else None,
             "walk2_map": str(walk2),
-            "walk2_objects": str(objects2),
+            "walk2_objects": str(objects2) if objects2 else None,
+            "objects_evaluated": objects1 is not None and objects2 is not None,
             "walk1_points": len(map1.points_m),
             "walk2_points": len(map2.points_m),
             "walk1_frames": len(map1.frames),

@@ -35,9 +35,12 @@ ADAPTER_ASSUMPTIONS: tuple[str, ...] = (
     "Map dir: point cloud is cloud.ply, else the single *.ply; ascii or "
     "binary_little_endian; vertex x/y/z in metres in the walk's native world "
     "frame; colours and other vertex properties are ignored.",
-    "Map dir: trajectory is trajectory.json (list, or object with 'frames'/"
-    "'poses'/'trajectory'), else trajectory.csv (frame_id|frame, x, y, z, qx, "
-    "qy, qz, qw).",
+    "Map dir: camera poses come from ordo map's ledger.json (frames[].pose."
+    "camera_to_world 4x4, frames[].intrinsics_depth_px + depth_size_px; "
+    "unposed frames skipped), else trajectory.json (list, or object with "
+    "'frames'/'poses'/'trajectory'), else trajectory.csv (frame_id|frame, x, "
+    "y, z, qx, qy, qz, qw). ordo map's position-only trajectory.csv is not "
+    "used when ledger.json exists.",
     "Trajectory pose: 'camera_to_world' 4x4 row-major, or 'rotation' 3x3 + "
     "'translation_m', or position ('translation_m'|'position_m'|'position'|"
     "x/y/z) + quaternion ('quaternion_xyzw' or qx/qy/qz/qw); optical camera "
@@ -250,9 +253,53 @@ def _read_ply_xyz(path: Path) -> NDArray[np.float64]:
     return xyz
 
 
+def _read_ledger(path: Path) -> tuple[CameraFrame, ...]:
+    """Posed frames from ``ordo map``'s ledger.json; unposed frames are skipped.
+
+    Uses depth-raster intrinsics with ``depth_size_px`` when present, else the
+    image intrinsics with ``image_size_px``. Poses are optical camera-to-world.
+    """
+    top = _as_object(_load_json(path))
+    if top is None:
+        raise WalkOutputError(f"{path}: expected an object")
+    items = _as_list(top.get("frames"))
+    if items is None:
+        raise WalkOutputError(f"{path}: missing frames list")
+    frames: list[CameraFrame] = []
+    for index, item in enumerate(items):
+        context = f"{path}: frame {index}"
+        raw = _as_object(item)
+        if raw is None:
+            raise WalkOutputError(f"{context}: expected an object")
+        pose = _as_object(raw.get("pose"))
+        if pose is None:
+            continue
+        frame_id = _frame_id(raw.get("frame_id"), context=context)
+        size = _as_list(top.get("depth_size_px"))
+        k = _as_object(raw.get("intrinsics_depth_px"))
+        if k is None or size is None:
+            size = _as_list(top.get("image_size_px"))
+            k = _as_object(raw.get("intrinsics_image_px"))
+        if k is None or size is None or len(size) != 2:
+            raise WalkOutputError(f"{context} ({frame_id}): missing intrinsics")
+        intrinsics: dict[str, object] = {**k, "width": size[0], "height": size[1]}
+        frames.append(
+            CameraFrame(
+                frame_id=frame_id,
+                camera_to_world=_pose(pose, context=f"{context} ({frame_id})"),
+                camera=_camera(intrinsics, context=f"{context} ({frame_id})"),
+            )
+        )
+    return tuple(frames)
+
+
 def _read_trajectory(directory: Path) -> tuple[tuple[CameraFrame, ...], bool]:
+    ledger_path = directory / "ledger.json"
     json_path = directory / "trajectory.json"
     csv_path = directory / "trajectory.csv"
+    # ordo map's trajectory.csv carries positions only; its ledger has poses.
+    if ledger_path.is_file():
+        return _read_ledger(ledger_path), False
     if json_path.is_file():
         data = _load_json(json_path)
         shared: object = None
