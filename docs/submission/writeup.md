@@ -8,9 +8,11 @@
 |---|---|---|
 | My phone, four clips (two walks × two attempts) | 1080p H.264, no depth, no logged poses | Part A attempt; the failure analysis below |
 | Stray Scanner sample `8653a2142b` (public) | iPhone LiDAR walk: 412 frames at 15 fps, 1920×1440 RGB, 256×192 depth in mm, ARKit poses | Parts B, D, E and the pipeline itself |
-| `[PENDING: public revisit dataset, two visits of one space]` | | Parts C and F |
+| Ordo's worn-camera footage: three walks of one supermarket | Mono 1280×720 and side-by-side stereo (global and rolling shutter, 856×480 per eye), 30 fps, fisheye, no IMU or calibration | Parts A, B, D, E, F `[PENDING: results]` |
+| Bonn RGB-D Dynamic (public) | Two handheld RGB-D walks of one room, before and after a box is placed; mocap poses; Leica laser scan | Part C accuracy against a laser reference; Part F test |
+| LaMAR (public, CC BY-SA 4.0) | HoloLens 2 head-worn sessions, greyscale tracking cameras, ToF depth, device VIO | Head-worn tracking: what works and what breaks |
 
-My own recordings stay private and are not in the repository. The sample and every derived file are rebuilt by the commands in the README.
+My own recordings and Ordo's footage stay private and are not in the repository. Public data and every derived file are rebuilt by the commands in the README.
 
 ## 1. What worked, what broke, and why
 
@@ -26,11 +28,22 @@ Why: a phone camera at walking pace gives COLMAP short baselines, motion blur an
 
 **A timing trap.** The sample's MP4 has an edit list that hides its first video frame. A default decode returns 411 frames for 412 depth frames, so every colour lands one frame late. I decode the raw samples instead and verify the pairing with an image test: matching video frame k to depth frame k beat every offset from −3 to +3 in 61 of 68 test frames. The same check runs on every capture, and colour is applied only when it passes.
 
-**Accuracy (Part C).** `[PENDING: three tape or laser-reference distances, one over 5 m, with signed and absolute errors in cm; loop drift from a walk that ends on its start mark.]` The sample walk ends 3.48 m from where it began, but it never claims to return there, so that gap is not drift.
+**Depth from video alone is too coarse.** For cameras without depth I estimated it per frame with Depth Anything V2 (metric indoor) and fitted its scale to points triangulated from the AR poses. Against the sample's LiDAR it is off by 38 cm median and 88 cm at p90, about 17%. Good enough for a rough map, not for measurement.
 
-**Objects (Part E).** `[PENDING: instance count per class, deduplication method, duplicates found on review.]`
+**Accuracy (Part C), against a laser scan, not a tape.** I could not tape-measure Ordo's store, so I used Bonn's Leica scan of a room as the reference, with thresholds fixed before running. Fused from mocap poses with no refinement:
 
-**Change (Part F).** `[PENDING: registration residual on held-out structure, and each change classified as moved, added, missing or not observed, with frame evidence.]`
+| Walk | Median error | p90 | Gate (median / p90) |
+|---|---|---|---|
+| Box placed | 1.68 cm | 5.66 cm | pass (3.0 / 8.0 cm) |
+| Static | 3.08 cm | 11.54 cm | fail |
+
+One distance over 5 m, between two room corners each found as the meeting point of three fitted walls: 5.147 m on the map, 5.291 m on the laser, so 14.4 cm (2.7%) short. Both walls sit about 7 cm inside the laser walls, so the map is roughly 3% too small. The likely causes are unapplied lens distortion, depth bias, or the non-rigid marker transform Bonn publishes; I have not isolated which. `[PENDING: tape or baseline-scaled check on Ordo's map]`
+
+**Loop drift.** A LaMAR head-worn walk of 121.6 m ends 6.4 cm from its start, and 3,716 of 3,725 frames have a pose. I can't call that drift, because nothing independently confirms the wearer returned to the same spot. The second LaMAR session shows the failure mode: the headset's tracking split into 74 separate pieces, and the longest lasts 7 s.
+
+**Objects (Part E).** Detections are back-projected through depth and pose, then merged across frames when they are the same class and within 0.5 m. Two detections seen together in one frame are never merged, and objects seen in only one frame are dropped. On the LiDAR sample this gives 32 instances across 11 classes. My spot checks found two cups correctly kept apart and the sink correct. A "refrigerator" is actually a tall cabinet. `[PENDING: supermarket inventory with an open-vocabulary store detector]`
+
+**Change (Part F).** On Bonn, the only change above the noise level (set from a walk compared with itself) sits 0.27–1.36 m above the floor. That is the person carrying the box in, not the 30 cm box on the floor. The box was missed, and registration drifted 40 cm even though both walks share one frame. `[PENDING: fixed run on Bonn and the supermarket walks]`
 
 **Drift and how I'd fix it.** VIO drift grows with distance travelled and with yaw, because the IMU cannot observe yaw. The fixes are loop closure through place recognition on revisited spots (pose graph over keyframes), anchoring to fixed landmarks, and, between sessions, registering each new walk to the site map rather than chaining walks together.
 
@@ -62,4 +75,4 @@ Costs scale with keyframes, not hours. At 2 fps that is about 7 M keyframes a we
 
 ## Limitations
 
-The geometry that is verified comes from a public LiDAR sample, not from Ordo's hardware or my own space. `[PENDING: revisit-dataset results.]` My own phone footage failed to reconstruct, and the reasons above are what I would test first on Ordo's camera.
+Metric accuracy is verified only on public data (a LiDAR sample and Bonn's laser scan), not on Ordo's store. Ordo's footage has no IMU, calibration or stereo baseline, so its map is in arbitrary units until the baseline is known. My own phone footage failed to reconstruct, and the reasons above are what I would test first on Ordo's camera.

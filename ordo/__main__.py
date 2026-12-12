@@ -15,6 +15,7 @@ from ordo.capture import CaptureError
 from ordo.change import ChangeInputError, detect_changes
 from ordo.depth_estimation import SCALE_MODES, ScaleMode, estimate_capture_depth
 from ordo.depth_model import MODEL_CHOICES, DepthModelError, load_depth_anything
+from ordo.lamar import ConvertOptions, LamarError, convert_session
 from ordo.mapping import MapOptions, map_capture
 from ordo.multiscan import convert_multiscan
 from ordo.reconstruction import reconstruct
@@ -126,6 +127,16 @@ def main() -> int:
     bonn.add_argument(
         "--scale-policy", choices=("publisher", "rigid"), default="publisher"
     )
+    lamar = commands.add_parser(
+        "convert-lamar", help="convert a LaMAR HoloLens session to the Stray layout"
+    )
+    lamar.add_argument("--session", required=True, type=Path)
+    lamar.add_argument("--output", required=True, type=Path)
+    lamar.add_argument("--camera", default=None)
+    lamar.add_argument("--stride", type=int, default=ConvertOptions().stride)
+    lamar.add_argument(
+        "--max-depth-dt-ms", type=float, default=ConvertOptions().max_depth_dt_ms
+    )
     args = parser.parse_args()
     if args.command == "depth":
         return _run_depth(args)
@@ -159,6 +170,23 @@ def main() -> int:
             "rgb_gap_s_median": association["gap_s_median"],
         }
         print(json.dumps(summary))
+        return 0
+    if args.command == "convert-lamar":
+        camera: object = args.camera
+        try:
+            provenance = convert_session(
+                Path(str(args.session)),
+                Path(str(args.output)),
+                options=ConvertOptions(
+                    camera=camera if isinstance(camera, str) else None,
+                    stride=int(args.stride),
+                    max_depth_dt_ms=float(args.max_depth_dt_ms),
+                ),
+            )
+        except (LamarError, OSError) as exc:
+            print(f"convert-lamar: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(provenance["counts"]))
         return 0
     capture: object = args.capture
     output: object = args.output
