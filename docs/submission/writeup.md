@@ -17,15 +17,15 @@ For ground truth I used public data: an iPhone LiDAR walk, Bonn RGB-D (a room be
 
 ```mermaid
 flowchart LR
-  A[Ordo walks<br/>mono, GS, RS] --> S[ordo sfm<br/>joint fisheye model]
-  B[LiDAR, Bonn, LaMAR] --> C[converters] --> M[ordo map<br/>depth + poses]
-  S --> W[(walk output<br/>ledger, cloud,<br/>trajectory, frames)]
-  M --> W
-  W --> O[ordo objects]
-  W --> X[ordo change]
-  W --> D[dataset loader]
-  O --> V[viewer]
-  O --> X
+  ordo[Ordo walks<br/>mono, GS, RS] --> sfm[ordo sfm<br/>joint fisheye model]
+  pub[LiDAR, Bonn, LaMAR] --> conv[converters] --> map[ordo map<br/>depth + poses]
+  sfm --> walk[(walk output<br/>ledger, cloud,<br/>trajectory, frames)]
+  map --> walk
+  walk --> objs[ordo objects]
+  walk --> chg[ordo change]
+  walk --> ds[dataset loader]
+  objs --> view[viewer]
+  objs --> chg
 ```
 
 Every source ends in the same walk output, and its ledger declares its own frame and units ("+Z up, floor z = 0, units sfm"). Every later stage is written once.
