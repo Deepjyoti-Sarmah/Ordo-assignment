@@ -40,6 +40,58 @@ Every input ends in the same **walk output**, so the later stages are written on
 | `topdown.png` | floor-aligned plan (`map` only) |
 | `report.json` | floor fit, coverage, timings and failure reasons |
 
+## How it works
+
+**Why one joint model.** To place a frame in 3D you need its pose, the geometry it sees, a frame shared with other walks, and a metric scale. Ordo's video has no IMU, calibration or depth, so `ordo sfm` recovers poses and geometry from the images with fisheye COLMAP. All three walks go into one model, because registering separate models to each other failed (fitness 0.06).
+
+**Objects.** Each detection is lifted into 3D through its frame's pose, merged across frames, and touching shelf sections in a straight line become one shelf run, so one physical shelf is one instance:
+
+```mermaid
+flowchart LR
+  F[blurred frame] --> Det[open-vocab detector<br/>store words] --> L[lift to 3D<br/>pose + geometry]
+  L --> Mg{same class<br/>within 0.5 m?}
+  Mg -->|yes, not in one frame| One[one instance]
+  Mg -->|seen once| Drop[dropped]
+  One --> R{shelf sections<br/>in a straight line?}
+  R -->|yes| Run[one shelf run]
+  R -->|no| Inv[(inventory.json<br/>+ evidence frames)]
+  Run --> Inv
+```
+
+**Change.** Walks in one frame can be compared directly. Shelving doesn't move, so its disagreement between walks measures the noise floor, and a movable object counts as moved only above three times that:
+
+```mermaid
+sequenceDiagram
+  participant W1 as Walk 1
+  participant W2 as Walk 2
+  participant C as ordo change
+  W1->>C: cloud, inventory, poses
+  W2->>C: cloud, inventory, poses
+  C->>C: check the shared frame (held-out residuals)
+  C->>C: voxel diff, people marked transient
+  C->>C: match shelving anchors, measure noise
+  C->>C: movable object moved only if > 3 × noise
+  C-->>W1: change_report.json (added, missing, moved, not observed)
+```
+
+**Scaling to 1,000 hours a week** (write-up section 3). The device sends only keyframes, poses and blurred images; sites accumulate a pose graph and a running inventory:
+
+```mermaid
+flowchart LR
+  subgraph Device
+    V[VIO poses] --> K[keyframes ~2 fps<br/>while moving] --> B[blur people<br/>before writing] --> Q[quality log]
+  end
+  subgraph Cloud per session
+    Fu[dense fusion] --> De[detection] --> Dr[drift report]
+  end
+  subgraph Per site
+    PR[place recognition] --> PG[cross-session pose graph] --> Inv[running inventory + change]
+  end
+  Q --> Fu
+  Dr --> PR
+  Inv --> E[weekly dataset export<br/>+ human review]
+```
+
 ## Results
 
 Full methods and tables are in `docs/validation/`.
