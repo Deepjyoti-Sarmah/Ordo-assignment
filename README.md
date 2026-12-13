@@ -3,7 +3,6 @@
 Ordo take-home. This pipeline turns walks from a body-worn camera into a coloured 3D map, a floor-aligned top-down plan, a deduplicated object inventory whose entries link back to blurred source frames, and a report of what changed between two walks. Each stage writes its own measurements and its own failure reasons, and a result that fails a check is reported as failing.
 
 - **Write-up (Part H):** [docs/submission/writeup.md](docs/submission/writeup.md)
-- **Recording script:** [docs/submission/walkthrough.md](docs/submission/walkthrough.md)
 - **Datasheet:** [docs/submission/datasheet.md](docs/submission/datasheet.md)
 
 ## What it does
